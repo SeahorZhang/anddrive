@@ -25,11 +25,15 @@ const canvasHost = ref(null)
 const status = ref('正在连接设备…')
 const meta = shallowRef(null)
 /**
- * 操作条（返回/Home/多任务 + 那几颗开关）：平时不画，鼠标进到它的区域才淡入，**离开 1 秒后收回**
- * （状态机在 `chromeReveal.js`）。红绿灯不跟着开关 —— 用户 2026-10-11 定「恢复默认，不要有任何修改」，
- * 落点与显隐全归 AppKit。
+ * 操作条：平时不画，鼠标进到它的区域才淡入，**离开 1 秒后收回**（状态机在 `chromeReveal.js`）。
+ * 红绿灯不跟着开关 —— 用户 2026-10-11 定「恢复默认，不要有任何修改」，落点与显隐全归 AppKit。
  *
- * 条上那颗**「一直显示」**（2026-10-11 用户点单）：按下去常驻、不再自动收，再按一次回到上面那套
+ * **2026-10-17 换成下拉**（用户：「单个 app 投屏时删除掉返回上一屏、回手机桌面、多任务卡片按钮，
+ * 外面只留一个按钮，点击这个按钮会展开下拉，其他按钮都在这个下拉里」，追问后定**所有窗口档统一下拉**）：
+ * 条上只剩一颗**展开键**，关屏 / 桌面模式 / 一直显示 / Mac 键盘 / 返回 / 桌面 / 多任务全进它落下来的
+ * 菜单（模板 `DropdownMenuRoot` 那一组）。菜单开着时长条不收，判据见 `menuOpen`。
+ *
+ * 「一直显示」（2026-10-11 用户点单）现在住在菜单里：按下去常驻、不再自动收，再按一次回到上面那套
  * hover 显隐（状态在 `railPinned`，判据在 `chromeReveal.js` 的 `setPinned`）。
  *
  * **2026-10-16 换成现在这个形态**（用户：「镜像投屏的时候将黑色手机边框去掉，右侧悬浮更改为上方很小
@@ -69,13 +73,17 @@ const edgeToEdge = computed(() => fullscreen.value && virtualDisplay.value)
  * 长条的触发判据。**2026-10-16 起分两条路**（用户这一轮点的显隐方式是「鼠标移入到上边悬浮按钮区域才显示」）：
  *
  * **窗口态**（唯一形态：窗口 = 画面，操作条是浮在画面顶部右侧的一条玻璃胶囊）——
- * 触发区是**两块 DOM**，都由元素自己的 `pointerenter` / `pointerleave` 接，**不走坐标判**：
- * ① 头部那条（`.mirror-float-drag`，整窗宽 × `floatDragHeight`）—— 用户 2026-10-17
- *    「鼠标移动到头部可拖拽的地方就展示出来」；
+ * 触发区是**两块 DOM**，都由元素自己的 `pointerenter` 接（收线见下面 `onScreenPointerOut` /
+ * `onScreenPointerMove` 那两条）：
+ * ① 头部那条顶边的 `no-drag` 触发带（`.mirror-float-drag__reveal`，整窗宽 × `revealHeight`）——
+ *    用户 2026-10-17「鼠标移动到头部可拖拽的地方就展示出来」。⚠️ 那条本身是**系统拖窗区**
+ *    （`-webkit-app-region: drag`，2026-10-17 把「双击顶边」那套系统行为要回来了），drag 区里
+ *    Chromium 不发指针事件 ⇒ 能收 hover 的只有顶上这一截；剩下的 12–26px 只能拖、不能触发显形。
  * ② 胶囊自己的命中区（`.mirror-rail` = 胶囊 + 一圈外扩）—— 让它"贴着胶囊上下挪"时也保持显形。
  * 理由：胶囊浮在画面上、宽度随内容变（按钮数随条件渲染：桌面模式那颗只在采主屏那档出），
  * 它的命中区正是 DOM 自己知道的那个矩形；按坐标另算一套只会两边漂。
- * 这一路**不进** `onScreenPointerMove`（坐标判只服务满屏那两档）。
+ * 这一路的**进**都挂 DOM；**出**要按坐标补一次（顶条是 drag 区、发不出 `pointerleave`），
+ * 所以在 `onScreenPointerMove` / `onScreenPointerOut` 里各有一小段窗口态分支。
  *
  * **满屏那两档**仍按坐标判 —— chrome 是一个 **L 形**（右边长条 + 上边那条），两条臂都算触发区
  * （用户 2026-10-12「鼠标移动到右侧和上边都要展示边框」）。进 `fullscreenWidth`（横）/
@@ -96,12 +104,33 @@ const CHROME_EXIT = {
   x: MIRROR_RAIL.fullscreenWidth + 120,
   y: MIRROR_TITLEBAR.revealHeight + 120,
 }
+/**
+ * **浮动态顶边那条是系统的 `-webkit-app-region: drag`**（用户 2026-10-17 要回系统那套附加行为：
+ * 双击顶边缩放 / 把窗口拖到别的显示器 · 空间）。drag 区里 Chromium 一个指针事件都不发 ⇒
+ * 显形信号只能来自压在它上面的那一截 `no-drag` **触发带**（`.mirror-float-drag__reveal`，
+ * 整窗宽 × `MIRROR_TITLEBAR.revealHeight`）：从窗口外滑进来必经那一条 ⇒ 贴上边照样弹。
+ *
+ * ⚠️ 两条边界都是"drag 区没有事件"换来的：
+ * - 指针从触发带**往下踏进 drag 那一片**：只发一条 `relatedTarget = null` 的 `pointerout`，
+ *   坐标就是新位置 ⇒ `clientY` 落在顶条区间里判成"还在 chrome 上"（poke），更外才是真离开窗口；
+ * - 指针**停在 drag 那一片里**：之后再无任何事件，收不到那条带自己的 `pointerleave` ⇒
+ *   顶条以下改由 window 上的 `pointermove` 收线（事件能到那里必然已在 chrome 之外；
+ *   胶囊命中区除外，它压在那条上面、自己 poke）。
+ */
+function isOnRailHit(target) {
+  return target instanceof Element && target.closest('.mirror-rail') !== null
+}
 function onScreenPointerMove(event) {
-  // 窗口态：触发区是那条胶囊的命中区，由它自己的 `pointerenter` / `pointerleave` 接（见模板）。
-  if (!fullscreen.value) return
+  if (!fullscreen.value) {
+    // 浮动态：顶条以下收到的每一个指针事件都在 chrome 之外 ⇒ 交给状态机延 1 秒收。
+    if (event.clientY > MIRROR_TITLEBAR.floatDragHeight && !isOnRailHit(event.target)) {
+      revealLeaveGuarded()
+    }
+    return
+  }
   const zone = chromeZone(event, window.innerWidth, window.innerHeight, CHROME_ENTER, CHROME_EXIT)
   if (zone === 'enter') reveal.poke()
-  else if (zone === 'leave') reveal.leave()
+  else if (zone === 'leave') revealLeaveGuarded()
 }
 /**
  * `relatedTarget = null` 的 `pointerout` 有**两种**来源，必须分开判：
@@ -110,21 +139,24 @@ function onScreenPointerMove(event) {
  * ② 指针**踏进 `-webkit-app-region: drag` 那一片**（Chromium 根本不往 DOM 发事件，进来这一下只发一条
  *    pointerout，坐标就是新位置）。
  *
- * ⚠️ **2026-10-16 起这条只服务满屏那两档**：窗口态的显隐完全由那两块 DOM 的
- * `pointerenter` / `pointerleave` 说话（见 `onScreenPointerMove` 上面那段）。
- * 窗口态走到这里是"指针离开了窗口"那一档（`relatedTarget = null`），照旧 `leave` 收线。
- * 满屏那两档仍按老规矩：落在 `MIRROR_TITLEBAR.floatDragHeight` 那一条里就当他"还在 chrome 上"
- * （poke，否则鼠标停在拖窗区上 1 秒后条自己收了），其余位置照旧走 `leave`（延 1 秒收）。
- * ⚠️ 这个界读的是**浮动态**那条的高度（满屏那一档的顶条是 `MIRROR_TITLEBAR.height`），
- * 数值变动会连带挪一点满屏那档的判定带 —— 无害（都是"顶上那一条算 chrome"），先记在这里。
+ * 两档分开判：
+ * - **浮动态**：②只可能在顶边那条里 ⇒ 用触发带的下沿与那条的下沿（`revealHeight` < y ≤ `floatDragHeight`）
+ *   认它，压在那一段就 poke、其余（含 y ≤ 触发带 = 从顶边滑出窗口）走 `leave`（延 1 秒收）；
+ * - **满屏那两档**：顶条是 `MIRROR_TITLEBAR.height`（28），但这条界一直读的是 `floatDragHeight`（26）——
+ *   少认那 2px 只会让"停在顶条最下沿"提早 1 秒收，无害，数值再动也不改这条。
  */
 function onScreenPointerOut(event) {
   if (event.relatedTarget) return
-  if (fullscreen.value && event.clientY <= MIRROR_TITLEBAR.floatDragHeight) {
+  // 满屏那档：整条顶边都算"踏进 drag 区"（那一屏指针出不了窗口顶边）。
+  // 浮动态只认触发带**以下**那一截 —— 触发带自己是 `no-drag`，在它里面消失 = 指针从顶边滑出了窗口。
+  const inDragBand =
+    event.clientY <= MIRROR_TITLEBAR.floatDragHeight &&
+    (fullscreen.value || event.clientY > MIRROR_TITLEBAR.revealHeight)
+  if (inDragBand) {
     reveal.poke()
     return
   }
-  reveal.leave()
+  revealLeaveGuarded()
 }
 const railShown = ref(false)
 /**
@@ -185,58 +217,6 @@ const reveal = createChromeReveal({
     }
   },
 })
-/**
- * **浮动态顶边那条：拖窗由我们自己实现**（用户 2026-10-17 第八条：「鼠标移动到头部可拖拽的地方
- * 就展示出来 3 个彩虹按钮和悬浮栏」）。
- *
- * 为什么不用 `-webkit-app-region: drag`：那一整片是 Chromium 的**事件黑洞** —— 指针进去一个事件
- * 都不发（2026-10-17 真光标探针实测，三档都试过）：
- * - 进顶边：只发**一条** `pointerout`（`relatedTarget = null`），之后连 `pointermove` 都没有；
- * - 从顶边**滑出窗口**：一个事件都没有（`pointerout` 也没有）⇒ 想靠它做"指针还在不在头上"的判据
- *   会留一个**永久卡住**的状态（探针台实测）。
- * 而这一轮要的是"同一条带既收 hover 又能拖" ⇒ 二选一：留 drag 就收不到 hover。
- * 于是改成渲染层自己拖：`no-drag` 的命中层压在原来那条上（顶层元素的 `app-region` 说了算，
- * 探针实测事件照常送到 DOM），拖动时 `window.moveTo()`。
- *
- * 实测（探针台：真光标 + `win.getBounds()`，窗口参数照抄 `createMirrorWindow`）：
- * - `window.moveTo` 在 Electron 44 里**生效**，位移逐像素一致（(200,200) → (300,340)，拖的是 +100/+140）；
- * - 拖拽期间 client 坐标恒定 ⇒ **跟手**；连续第二次拖不跳（`window.screenX/Y` 与真实 bounds 同步）；
- * - `titleBarStyle: 'hiddenInset'` + `transparent` + `setAspectRatio` 这三样都不影响它。
- *
- * ⚠️ 代价（记在 `docs/TODO.md` §3）：系统给 drag 区的附加行为没了 —— **双击顶边缩放**、
- * 把窗口拖到别的显示器/空间。自己 `moveTo` 只有位移。
- * ⚠️ 三颗彩虹键那一片**只吃掉"按下"**（AppKit 的 NSButton 处理 mouseDown），**移动事件照常进 DOM**
- * （探针台实测 2026-10-17：指针滑到三颗上时 `pointermove` 照发、`pointerleave` 不触发）⇒
- * `floatLightY === floatDragHeight` 那条让位等式**不再是必须的**：2026-10-17 第十一条起三颗压进
- * 这条里 10px，hover 不受影响，只有灯本身那一小块按下是点灯（取舍见 `options.js` 的 `floatDragHeight`）。
- * ⚠️ 胶囊那一格（右上角）在命中层之上，按下去拖的是**胶囊**不是窗口（见 `onRailDragDown`）——
- * 与换实现之前一样（那时那一格是 `no-drag`，本来也不归拖窗区）。
- */
-/** 一次顶边拖窗的现场：按下时指针相对**窗口左上角**的偏移（拖起来之后拿它反算窗口该挪到哪）。 */
-let floatDrag = null
-function onFloatDragDown(event) {
-  if (event.button !== 0) return
-  floatDrag = {
-    pointerId: event.pointerId,
-    offsetX: event.screenX - window.screenX,
-    offsetY: event.screenY - window.screenY,
-  }
-  // 捕获：指针滑出窗口也继续跟手（自己拖窗没有系统那套 modal drag loop）。
-  // 这一条上没有可点的东西，所以在 `pointerdown` 里捕获是安全的（胶囊那条不能这么干，见 `onRailDragMove`）。
-  try {
-    event.currentTarget.setPointerCapture?.(event.pointerId)
-  } catch {
-    // 捕获不上也能拖（只是滑出窗口就脱手），不因此吞掉这次拖拽
-  }
-}
-function onFloatDragMove(event) {
-  if (!floatDrag || event.pointerId !== floatDrag.pointerId) return
-  // 绝对定位（不是"累加位移"）：窗口跟不跟得上都不会漂，松手前后落点都准。
-  window.moveTo(event.screenX - floatDrag.offsetX, event.screenY - floatDrag.offsetY)
-}
-function onFloatDragUp(event) {
-  if (floatDrag && event.pointerId === floatDrag.pointerId) floatDrag = null
-}
 /**
  * 长条上那颗「一直显示」按钮。常驻交给状态机（`setPinned`），这里只镜像一份给模板。
  *
@@ -440,8 +420,49 @@ function toggleRailPinned() {
   // 面板自己不吃事件、**里面的按键吃**（`pointer-events: auto`）⇒ `:hover` 会顺着命中目标往上传到面板，
   // `matches(':hover')` 照样为真（点这颗按钮时指针必然在某颗按钮上）。
   const hovered = railPanel.value?.matches?.(':hover') || railSlot.value?.matches?.(':hover')
-  if (!next && !hovered) reveal.leave()
+  if (!next && !hovered) revealLeaveGuarded()
 }
+
+/**
+ * 长条那颗**展开键**按开的下拉菜单（2026-10-17 用户：「外面只留一个按钮，点击这个按钮会展开下拉，
+ * 其他按钮都在这个下拉里」）。
+ *
+ * ⚠️ 菜单开着的时候**不许收长条**：菜单面板 portal 到 `body`、落在胶囊命中区之外，指针从触发键
+ * 滑进菜单那一下就是「离开命中区」⇒ 不挡的话 1 秒后长条淡出，画面顶上的触发键自己还在按（面板
+ * `opacity:0` 只吃不到指针，菜单是另一棵树）。所以 `revealLeaveGuarded()` 在这种时候直接吃掉收线，
+ * 菜单自己关（选项 / 点外面 / Esc）之后再补一次 —— 那一下由下面的 watch 负责。
+ * ⚠️ 常驻（`railPinned`）期间不补这一次：用户要的就是「别自己躲起来」。
+ * ⚠️ 这一位不持久化（与 `railPinned` 同类），换一扇窗口回到收起。
+ */
+const menuOpen = ref(false)
+/** 菜单关掉之后补一次收线的计时器（指针此刻可能正停在窗口外面）。 */
+let menuCloseTimer = 0
+function revealLeaveGuarded() {
+  if (menuOpen.value) return
+  reveal.leave()
+}
+watch(menuOpen, (open) => {
+  window.clearTimeout(menuCloseTimer)
+  menuCloseTimer = 0
+  if (open) {
+    // **菜单开着 = 鼠标压在条上**（用户 2026-10-17：「下拉菜单出来的时候，下拉按钮和 3 个彩虹按钮等
+    // 不要消失，效果跟鼠标移上一样」）。原来这里只"挡住新的收线"（`revealLeaveGuarded`），漏了两件事：
+    // ① 已经排着的 1 秒收回计时照旧会烧掉（守卫只拦新调用、不撤挂着的计时）；
+    // ② 开菜单那一刻 `railShown` 若是 false（例如从淡出途中那 260ms 里按下去、或键盘触发），
+    //    没人把它点亮 ⇒ 菜单出来了、条与三颗已经收了。
+    // `poke()` 一条就同时解决：撤计时 + 显形（显形会顺带 `syncWindowButtons` 放三颗）。
+    reveal.poke()
+    return
+  }
+  // ⚠️ 这里**不看 `railShown`**：开着菜单时指针可能早就离开了 chrome（那一下被 `revealLeaveGuarded()`
+  // 吃掉），状态机里仍是"显形"、没有挂着的计时 —— 拿 `railShown` 挡一次就等于**永远不收**。
+  // `leave()` 本身幂等（已收回 / 已排计时都会直接返回），指针还在条上时补这一次也无害。
+  if (railPinned.value) return
+  menuCloseTimer = window.setTimeout(() => {
+    menuCloseTimer = 0
+    reveal.leave()
+  }, 80)
+})
 
 /**
  * 右侧那条操作栏现在是不是**浮在画面里**（用户 2026-10-14：「如果手机投屏宽度足够宽，那就把手机
@@ -477,37 +498,29 @@ watch(railFloating, (floating) => {
   railTop.value = floating ? railAnchorTop(panel?.offsetHeight ?? 0, window.innerHeight) : 0
   syncWindowButtons()
 }, { flush: 'post' })
-/** 长条上的三个导航键：`kind:'key'` 走已经在的控制 socket（Tango `injectKeyCode`），不起 adb 进程。 */
+/**
+ * 下拉菜单里的三个导航键：`kind:'key'` 走已经在的控制 socket（Tango `injectKeyCode`），不起 adb 进程。
+ * 2026-10-17 起它们不再平铺在长条上（用户：「单个 app 投屏时删除掉返回上一屏、回手机桌面、多任务卡片
+ * 按钮」），整组进了下拉；`label` 就是菜单里那一行的文案。
+ */
 const RAIL_KEYS = [
-  { name: 'back', label: '返回', hint: '返回上一屏', icon: 'lucide:arrow-left', keyCode: KEY_CODES.back },
-  { name: 'home', label: '桌面', hint: '回手机桌面', icon: 'lucide:home', keyCode: KEY_CODES.home },
-  { name: 'recents', label: '多任务', hint: '多任务卡片', icon: 'lucide:square', keyCode: KEY_CODES.recents },
+  { name: 'back', label: '返回', icon: 'lucide:arrow-left', keyCode: KEY_CODES.back },
+  { name: 'home', label: '桌面', icon: 'lucide:home', keyCode: KEY_CODES.home },
+  { name: 'recents', label: '多任务', icon: 'lucide:square', keyCode: KEY_CODES.recents },
 ]
 function pressRailKey(keyCode) {
   sendControl({ kind: 'key', action: 'down', keyCode, metaState: 0 })
   sendControl({ kind: 'key', action: 'up', keyCode, metaState: 0 })
 }
 /**
- * 长条上 tooltip 气泡的样式：**白底胶囊 + 深色一行文案 + 软阴影**（用户 10-10 给了参照图，
- * 否掉了之前那版黑底小方角）。`whitespace-nowrap` 是要点 —— 胶囊要圆到底，文案就得短到一行，
- * 长说明放文档里不塞进气泡。
- * ⚠️ 参照图里气泡带图标，但 `@iconify/vue` 的 `Icon` 放进 reka 的 `TooltipContent` 里渲染不出来
- * （实测 `svgCount: 0`，连占位节点都没有）；图标本来就在按钮上，气泡里重复也没必要 ⇒ 纯文字。
- *
- * ⚠️ **2026-10-16 收小一档**（用户：「提醒小一点」）：内边距 `3.5/2 → 2.5/1.5`、字号 `12 → 11`、
- * 阴影跟着收。原来的尺寸是照参照图做的，挂在按钮上比按钮本身还大一圈。
+ * 下拉菜单往哪边展开 + 离触发键多远（2026-10-17 长条换成下拉）。
+ * - **窗口态**（胶囊浮在画面顶部右侧）：`bottom` / 6 —— 从那颗键**下边**落下。
+ * - **满屏那两档**：`left` / 12 —— 长条贴窗口右缘，往左边展开（跟原来 tooltip 同一条规矩，
+ *   往下会盖住它自己下面那截）。
  */
-const TIP_CLASS =
-  'z-50 whitespace-nowrap rounded-full border border-black/10 bg-white px-2.5 py-1.5 text-[11px] font-medium text-black/75 shadow-[0_6px_18px_rgba(0,0,0,0.16),0_1px_2px_rgba(0,0,0,0.08)]'
-/**
- * 气泡往哪边展开 + 离按键多远。
- * - **窗口态**（胶囊浮在画面顶部）：`bottom` / 8 —— 从胶囊**下边**出来（用户 2026-10-16：
- *   「…提醒小一点，从下边展示」）。胶囊本来就贴着画面顶边，气泡摆在它上面会顶出窗口。
- * - **满屏那两档**：`left` / 12 —— 长条是贴窗口右缘的纵向一列，往左边展开（用户 10-10 点名）；
- *   改成从下边出来会盖住它自己下面那几颗按钮。
- */
-const railTipSide = computed(() => (fullscreen.value ? 'left' : 'bottom'))
-const railTipOffset = computed(() => (fullscreen.value ? 12 : 8))
+const railMenuSide = computed(() => (fullscreen.value ? 'left' : 'bottom'))
+const railMenuAlign = computed(() => (fullscreen.value ? 'center' : 'end'))
+const railMenuOffset = computed(() => (fullscreen.value ? 12 : 6))
 /**
  * 设备的两条电源读数（`wakefulness` = `mWakefulness` 睡没睡，`screen` = SurfaceFlinger 的 `powerMode` 面板亮没亮），
  * 由 `sleepWatch` 轮询 + 我们点按钮时 `kickSleepWatch()` 快轮询喂进来。
@@ -1358,8 +1371,9 @@ onBeforeUnmount(() => {
   // 延后收三颗那一拍还没到就关窗了：撤掉，别让它对着一扇已经没了的窗口发 IPC。
   window.clearTimeout(hideButtonsTimer)
   hideButtonsTimer = 0
-  // 顶边拖到一半窗口就关了：把现场丢掉（指针捕获随元素一起没，`moveTo` 不会再被调）。
-  floatDrag = null
+  // 菜单关掉后补收线那一拍同理（`reveal` harmless，但留个悬空计时没意义）。
+  window.clearTimeout(menuCloseTimer)
+  menuCloseTimer = 0
   hostResize?.disconnect()
   mainResize?.disconnect()
   window.removeEventListener('keydown', onMacTextKeyDown)
@@ -1403,21 +1417,22 @@ onBeforeUnmount(() => {
         <div class="mirror-titlebar__reveal" aria-hidden="true"></div>
       </div>
       <div class="mirror-main" ref="mirrorMain">
-      <!-- **头部那条**（高 `MIRROR_TITLEBAR.floatDragHeight`，整窗宽）：浮动态整条标题栏不存在
-           ⇒ 拖窗区与 chrome 的显形触发区都归它。
+      <!-- **头部那条**（高 `MIRROR_TITLEBAR.floatDragHeight`，整窗宽）= 系统的窗口拖拽区
+           （`-webkit-app-region: drag`，2026-10-17 用户要回系统那套附加行为：双击顶边缩放 /
+           拖到别的显示器 · 空间 ⇒ 渲染层自己 `moveTo` 那一版作废）。
            ⚠️ 第一版是左上角 80×28 的小方块（宽 = 三颗 + 名称原本占的那一截），被用户当场打回
            （「app 投屏后不能拖拽了」）：那块地方本来就盖着三颗彩虹键，而三颗是 AppKit 画在网页内容
            **之上**的 ⇒ 方块中间一大块根本抓不到。现在整条铺开、三颗的落点收进 `floatLightX/Y`。
            ⚠️ 2026-10-17 第十一条起三颗**压进这条里**（不再"让开"）：那条让位等式的理由只对了一半
            —— 三颗只吃"按下"、不吃"移动"（探针台实测）⇒ hover 照常，只有灯本身那一小块按下去是点灯。
-           ⚠️ **`pointerenter/leave` 挂在这里**（用户 2026-10-17：「鼠标移动到头部可拖拽的地方就展示
-           出来」）：进这一条就弹、离开就收。胶囊那一格另有自己的命中区（`.mirror-rail`，在它**上面**），
-           所以"贴着胶囊上下挪"也不会被这条判成离开 —— 两边都 poke，谁先谁后都不影响结果。
-           ⚠️ **拖窗也是这里自己做的**（`onFloatDragDown` 那一组）：这条**不是** `-webkit-app-region:
-           drag`，理由见那组函数上面那段（drag 区一个指针事件都不发，收不到 hover）。 -->
-      <div v-if="railFloating && !fullscreen" class="mirror-float-drag" aria-hidden="true"
-        @pointerenter="reveal.poke()" @pointerleave="reveal.leave()" @pointerdown="onFloatDragDown"
-        @pointermove="onFloatDragMove" @pointerup="onFloatDragUp" @pointercancel="onFloatDragUp"></div>
+           ⚠️ drag 区里 Chromium 一个指针事件都不发 ⇒ "移到头部就弹"不能挂在这条上，靠的是压在它
+           上面的那一截 `no-drag` **触发带**（下面那个 `__reveal`，整窗宽 × `revealHeight` = 12px，
+           从窗口外滑进来必经它）。剩下 12–26 那一截只能拖窗，收不到 hover —— 与满屏那档的顶条同款。
+           ⚠️ 胶囊那一格另有自己的命中区（`.mirror-rail`，`z-index: 3` 在这条**上面**、写 `no-drag`），
+           所以"贴着胶囊上下挪"不会被判成离开，按下去拖的也是胶囊不是窗口。 -->
+      <div v-if="railFloating && !fullscreen" class="mirror-float-drag" aria-hidden="true">
+        <div class="mirror-float-drag__reveal" @pointerenter="reveal.poke()"></div>
+      </div>
       <!-- 画面：位置与尺寸固定（= 窗口减掉那圈黑框与右边那条长条，两边同一个出处 `mirrorScreenInsets()`）。 -->
       <div class="mirror-frame" @pointerdown="focusMacText()">
         <!-- 屏内各层在同一格里叠，压在画面上的是后面的兄弟节点；`attachCanvas()` 会清空
@@ -1494,15 +1509,16 @@ onBeforeUnmount(() => {
            挂格子上两种状态都由同一条 `pointermove`（冒泡上来）接住。 -->
       <!-- 操作条：**命中区 + 胶囊**两层。
            窗口态（唯一形态）它是浮在画面顶部右侧的一条玻璃胶囊（`.is-rail-float` 那一组样式），
-           鼠标**移进头部那条或这一块**才淡入：进头部（`.mirror-float-drag`）弹出来是用户 2026-10-17
+           鼠标**移进头部那条或这一块**才淡入：进头部（`.mirror-float-drag__reveal` 那截触发带）弹出来是用户 2026-10-17
            点的「鼠标移动到头部可拖拽的地方就展示出来」；这里的命中区（= 胶囊 + 一圈外扩
            `MIRROR_RAIL.hitPad`）接着管"贴着胶囊上下挪"那一段 —— 它比头部那条高，指针压在胶囊上时
            仍算"还在 chrome 上"。它自己不接点按，只有显形的面板与按键接（见样式那两条）。
            两处触发都不走 window 的坐标判据：命中区正是 DOM 自己知道的那个矩形，按坐标另算只会两边漂。
            满屏那两档另有排法（真全屏占一格、桌面模式浮在右上），触发仍走坐标判（`onScreenPointerMove`），
            这里的 `pointerenter/leave` 对它们无害：那一档指针本来就在画面里。 -->
-      <div class="mirror-rail" ref="railSlot" @pointerenter="reveal.poke()" @pointerleave="reveal.leave()">
-        <!-- 面板：窗口态是**横向一条**（开关组 + 分隔线 + 导航组）；满屏那两档仍是纵向一列。
+      <div class="mirror-rail" ref="railSlot" @pointerenter="reveal.poke()" @pointerleave="revealLeaveGuarded()">
+        <!-- 面板：窗口态是**横向一条**（2026-10-17 起只剩一颗展开键，其余按钮全在它落下来的下拉里）；
+             满屏那两档仍是纵向一列（同样只剩这一颗）。
              红绿灯（那三颗彩虹键）归系统放左上角，不给它留一截。
              窗口态这条胶囊**可拖**（用户 2026-10-16：「右侧操作栏可拖动」）：**按住它挪过 4px** 就拖
              （按在按钮上不动仍是点那个按钮 —— 胶囊里几乎全是按钮，只认"抓空白处"等于没法拖），
@@ -1518,106 +1534,75 @@ onBeforeUnmount(() => {
           <div class="mirror-rail__handle" aria-label="上下拖动这条" role="separator"
             @pointerdown="onRailHandleDown" @pointermove="onRailHandleMove" @pointerup="onRailHandleUp"
             @pointercancel="onRailHandleUp"></div>
-          <!-- 按键说明：reka-ui 的 Tooltip（与主窗口 `PageHeader.vue` 同一套写法）。
-               `delay-duration=0` = 一移上就出；气泡往哪边展开看 `railTipSide`（窗口态从**下边**出、
-               满屏那两档仍往左边，理由见那个 computed 上面那段）。
-               所以按钮上**不再挂 `title`** —— 两个都留着会同时弹系统气泡和这个气泡。
-               Provider 是纯上下文组件，不产生元素，长条的 flex 排布不受影响。
-
-               ⚠️ **`disable-hoverable-content` 是必须的**（2026-10-17 用户：「胶囊也跟着右侧悬浮栏隐藏」）。
-               默认（false）时 reka 走 `TooltipContentHoverable`：它用 `useGraceArea` 把**气泡自己的矩形**
-               一起算进"过渡区"，指针落在气泡上就算"还没离开"，气泡一直不收。
-               而气泡是 portal 到 `body` 的、落在**命中区之外**（真机读数：胶囊 `[237,5,159,28]`、
-               命中区 `[229,0,179,41]`、气泡 `[186,38,132,31]`）⇒ 鼠标从按钮**往下滑到气泡上**这一下
-               同时做了两件事：离开命中区（长条开始淡出）+ 落在气泡里（气泡把自己钉住）。
-               实测：长条 `opacity` 已到 0，气泡仍 `opacity: 1 / display: block` 挂在画面上。
-               打开这一位后 reka 改走 `TooltipContentImpl`（没有过渡区），
-               `TooltipRoot.onTriggerLeave()` 直接 `handleClose()` ⇒ 指针一离开按钮气泡就收，
-               结构上不可能比长条活得久。气泡里只有一行纯文字、本来也不需要悬停交互。 -->
-          <TooltipProvider :delay-duration="0" disable-hoverable-content>
-            <!-- 关屏使用：按键区的第一格（用户 10-10 点名放最上）。
-                 按下去关手机屏，再点一次恢复亮屏。
-                 ⚠️ 图标与高亮画的是**现在的状态**（亮着 = 正常显示器；灭着 = 带斜杠那台 + `is-active`），
-                 不是"点下去会发生什么" —— 上一版反着标，他报「明明是亮着屏幕，息屏图标却展示息屏」。 -->
-            <TooltipRoot>
-              <TooltipTrigger as-child>
-                <button type="button" class="mirror-rail__key" :class="{ 'is-active': screenIsOff }"
-                  :disabled="screenBusy" :aria-label="screenIsOff ? '恢复亮屏' : '关屏使用'" :aria-pressed="screenIsOff"
-                  @click="toggleScreenPower">
-                  <Icon :icon="screenIsOff ? 'lucide:monitor-off' : 'lucide:monitor'" :width="16" :height="16" />
-                </button>
-              </TooltipTrigger>
-              <TooltipPortal>
-                <TooltipContent :side="railTipSide" :side-offset="railTipOffset" :class="TIP_CLASS">{{
-                  screenIsOff ? '恢复手机亮屏' : '关掉手机屏，镜像继续'
-                }}</TooltipContent>
-              </TooltipPortal>
-            </TooltipRoot>
-            <!-- 桌面模式（用户 2026-10-11 点单）：把手机主屏上正在用的应用抽到一块独立虚拟屏窗口里
-                 —— 与首页「点应用」同一条路。只有**采主屏**的会话（整机镜像）在 Android 14+ 才出这颗：
-                 虚拟显示那条路本身就是桌面模式，13 及以下建出来的显示拿不到焦点（判据在主进程）。 -->
-            <TooltipRoot v-if="desktopModeAvailable">
-              <TooltipTrigger as-child>
-                <button type="button" class="mirror-rail__key" :disabled="desktopBusy" aria-label="桌面模式"
-                  @click="openDesktopModeWindow">
-                  <Icon icon="lucide:app-window" :width="16" :height="16" />
-                </button>
-              </TooltipTrigger>
-              <TooltipPortal>
-                <TooltipContent :side="railTipSide" :side-offset="railTipOffset" :class="TIP_CLASS">把手机上正在用的应用移进独立窗口</TooltipContent>
-              </TooltipPortal>
-            </TooltipRoot>
-            <!-- 长条**常驻**（2026-10-11 用户点单：「侧边悬浮按钮栏加一个始终显示悬浮的按钮」）：
-                 按下去这条不再自动收（鼠标移到哪它都在），再按一次回到「进格子才弹、离开 1 秒后收」。
-                 ⚠️ 高亮画的是**现在的状态**（常驻 = `is-active`），与上面那颗关屏同一条规矩 ——
-                 10-10 他报过「图标跟状态反着标」，别再来一次。
-                 ⚠️ 不持久化：换一扇窗口 / 重启应用回到非常驻（要跨会话记住得动 `prefs`）。 -->
-            <TooltipRoot>
-              <TooltipTrigger as-child>
-                <button type="button" class="mirror-rail__key" :class="{ 'is-active': railPinned }"
-                  :aria-label="railPinned ? '恢复自动收起' : '一直显示悬浮栏'" :aria-pressed="railPinned"
-                  @click="toggleRailPinned">
-                  <Icon icon="lucide:pin" :width="16" :height="16" />
-                </button>
-              </TooltipTrigger>
-              <TooltipPortal>
-                <TooltipContent :side="railTipSide" :side-offset="railTipOffset" :class="TIP_CLASS">{{
-                  railPinned ? '恢复自动收起' : '让这条一直显示'
-                }}</TooltipContent>
-              </TooltipPortal>
-            </TooltipRoot>
-            <!-- Mac 键盘（G1）：把设备默认输入法切到我们那条，Mac 的输入法才能往手机里打字。
-                 亮 = 这台手机现在归我们；抢不过别人时主进程推 `switched_away`，这颗不亮并在画面下方给一句话。
-                 ⚠️ 归属是**设备级**的：同一台手机的多个窗口共用它，别按窗口理解。 -->
-            <TooltipRoot>
-              <TooltipTrigger as-child>
-                <button type="button" class="mirror-rail__key" :class="{ 'is-active': macKeyboard === 'active' }"
-                  :disabled="macKeyboardBusy" aria-label="使用 Mac 键盘" :aria-pressed="macKeyboard === 'active'"
-                  @click="toggleMacKeyboard">
-                  <Icon icon="lucide:keyboard" :width="16" :height="16" />
-                </button>
-              </TooltipTrigger>
-              <TooltipPortal>
-                <TooltipContent :side="railTipSide" :side-offset="railTipOffset" :class="TIP_CLASS">{{
-                  MAC_KEYBOARD_TIPS[macKeyboard]
-                }}</TooltipContent>
-              </TooltipPortal>
-            </TooltipRoot>
-            <!-- 安卓的返回 / 桌面 / 多任务：贴到长条**最底部**（用户 2026-10-10）。 -->
-            <div class="mirror-rail__keys">
-              <TooltipRoot v-for="key in RAIL_KEYS" :key="key.name">
-                <TooltipTrigger as-child>
-                  <button type="button" class="mirror-rail__key" :aria-label="key.label"
-                    @click="pressRailKey(key.keyCode)">
-                    <Icon :icon="key.icon" :width="16" :height="16" />
+          <!-- 2026-10-17 用户：「单个 app 投屏时删除掉返回上一屏、回手机桌面、多任务卡片按钮；
+               外面只留一个按钮，点击这个按钮会展开下拉，其他按钮都在这个下拉里」，追问后定
+               **所有窗口档统一下拉**（下拉里放全部按钮，不只是导航三颗）。
+               按钮的文案直接写在条上，原来的 tooltip 整套餐点撤掉 —— 菜单里每项都有字，气泡是重复。
+               ⚠️ 菜单开着时长条不许收（portal 出去的面板在命中区之外），判据说见 `menuOpen` 那段。 -->
+          <!-- **抓手**（用户 2026-10-17：「体现一下悬浮按钮可以拖动」）：窗口态这条胶囊能拖是 10-16 定的，
+               但 W3 那一档"整条胶囊就是按钮"之后，指针落哪儿都是 `cursor: pointer` ⇒ 系统层面根本看不出来
+               能拖。这一小节给它一个自己的形状：三点 + `cursor: grab`（按下变 `grabbing`），
+               它**不是按钮**（不挂点按、不 `stopPropagation`）—— 拖仍走面板那条 `onRailDragDown`
+               （按在这里挪过 4px 就拖，与按在空白处同一条路），点它也不开菜单（触发键是隔壁那颗）。
+               满屏那两档不画（那一档纵向没有可落区间，且已有 `.mirror-rail__handle` 那套）。 -->
+          <span class="mirror-rail__grip" aria-hidden="true">
+            <Icon icon="lucide:grip-vertical" :width="12" :height="12" />
+          </span>
+          <DropdownMenuRoot v-model:open="menuOpen">
+            <DropdownMenuTrigger as-child>
+              <button type="button" class="mirror-rail__key" :class="{ 'is-active': menuOpen }" :aria-expanded="menuOpen">
+                <!-- **文字 + 右边一个下拉箭头**（用户 2026-10-17 第十三轮：「还是丑，加上文字，右边再加个
+                     下拉箭头」）。词照竞品：`mirror.menu.more_options` = 「更多」。
+                     ⚠️ 有字之后**不再挂 `aria-label`**：按钮的可访问名就是里面这两个字，再挂一个反而把
+                     reka 菜单的 `aria-labelledby`（指向触发键）带偏。
+                     箭头跟着开合翻向（▾ ↔ ▴）。满屏那档不显字（那条只有 86 宽、纵向一列），见 CSS。 -->
+                <span class="mirror-rail__key-label">更多</span>
+                <Icon class="mirror-rail__key-caret" :icon="menuOpen ? 'lucide:chevron-up' : 'lucide:chevron-down'"
+                  :width="14" :height="14" />
+              </button>
+            </DropdownMenuTrigger>
+            <DropdownMenuPortal>
+              <DropdownMenuContent :side="railMenuSide" :align="railMenuAlign" :side-offset="railMenuOffset"
+                :class="['mirror-rail-menu', { 'mirror-rail-menu--column': fullscreen }]">
+                <DropdownMenuItem as-child>
+                  <button type="button" class="mirror-rail-menu__item" :class="{ 'is-active': screenIsOff }"
+                    :disabled="screenBusy" @click="toggleScreenPower">
+                    <Icon :icon="screenIsOff ? 'lucide:monitor-off' : 'lucide:monitor'" :width="16" :height="16" />
+                    <span>{{ screenIsOff ? '恢复亮屏' : '关屏使用' }}</span>
                   </button>
-                </TooltipTrigger>
-                <TooltipPortal>
-                  <TooltipContent :side="railTipSide" :side-offset="railTipOffset" :class="TIP_CLASS">{{ key.hint }}</TooltipContent>
-                </TooltipPortal>
-              </TooltipRoot>
-            </div>
-          </TooltipProvider>
+                </DropdownMenuItem>
+                <DropdownMenuItem v-if="desktopModeAvailable" as-child>
+                  <button type="button" class="mirror-rail-menu__item" :disabled="desktopBusy"
+                    @click="openDesktopModeWindow">
+                    <Icon icon="lucide:app-window" :width="16" :height="16" />
+                    <span>桌面模式</span>
+                  </button>
+                </DropdownMenuItem>
+                <DropdownMenuItem as-child>
+                  <button type="button" class="mirror-rail-menu__item" :class="{ 'is-active': railPinned }"
+                    @click="toggleRailPinned">
+                    <Icon icon="lucide:pin" :width="16" :height="16" />
+                    <span>{{ railPinned ? '恢复自动收起' : '一直显示悬浮栏' }}</span>
+                  </button>
+                </DropdownMenuItem>
+                <DropdownMenuItem as-child>
+                  <button type="button" class="mirror-rail-menu__item" :class="{ 'is-active': macKeyboard === 'active' }"
+                    :disabled="macKeyboardBusy" @click="toggleMacKeyboard">
+                    <Icon icon="lucide:keyboard" :width="16" :height="16" />
+                    <span>Mac 键盘</span>
+                  </button>
+                </DropdownMenuItem>
+                <DropdownMenuSeparator class="mirror-rail-menu__sep" />
+                <!-- 导航三颗（返回 / 桌面 / 多任务）：跟着一起进下拉，外面不再平铺（用户 2026-10-17）。 -->
+                <DropdownMenuItem v-for="key in RAIL_KEYS" :key="key.name" as-child>
+                  <button type="button" class="mirror-rail-menu__item" @click="pressRailKey(key.keyCode)">
+                    <Icon :icon="key.icon" :width="16" :height="16" />
+                    <span>{{ key.label }}</span>
+                  </button>
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenuPortal>
+          </DropdownMenuRoot>
         </div>
       </div>
       </div>
@@ -1900,9 +1885,9 @@ onBeforeUnmount(() => {
    ③ 操作条 = 浮在**画面顶部右侧**的一条横向**玻璃胶囊**，纵向与三颗**中线对齐**（`mirrorRailTop()`）。
    ④ 这条胶囊**可拖**（用户 2026-10-16：「右侧操作栏可拖动」）：默认贴右上，抓它的空白处能拖到
       窗口内任意位置（`--rail-x/y` + 下面 `.is-rail-moved` 那组），双击空白处回默认位置。
-   ⑤ **头部那条**（`.mirror-float-drag`，整窗宽 × `floatDragHeight`）既收 hover（进它就弹 chrome，
-      用户 2026-10-17）又自己拖窗（`onFloatDragDown` 那组；**不是** `-webkit-app-region: drag`，
-      理由见那组函数上面那段）。
+   ⑤ **头部那条**（`.mirror-float-drag`，整窗宽 × `floatDragHeight`）= 系统拖窗区（`drag`，
+      于是"双击顶边缩放 / 拖到别的显示器 · 空间"这两条系统行为在）；收 hover 的是压在它上面的
+      那一截 `no-drag` 触发带（`__reveal`，高 `revealHeight`），判据见 `onScreenPointerMove` 上面那段。
 
    ⚠️ 玻璃这条只有"浮在画面上"才成立：它背后必须有东西可模糊（投屏内容）。摆在画面外（窗口透明处）
    就只能退化成半透明白底 —— 这也是它不占布局的另一个理由（占位那条路第一版就试过）。
@@ -1914,24 +1899,22 @@ onBeforeUnmount(() => {
   grid-template: minmax(0, 1fr) / minmax(0, 1fr);
 }
 
-/* 整条标题栏不存在（用户 2026-10-14：「上边头部就去掉……标题去掉」）：名称没了、触发带也没了
-   （窗口态的触发改成"指针进头部那条 + 胶囊的命中区"，见 `onScreenPointerMove` 上面那段），
-   拖窗也改由头部那条接（自己实现，见 `onFloatDragDown`）。
+/* 整条标题栏不存在（用户 2026-10-14：「上边头部就去掉……标题去掉」）：名称没了、那条的触发带也没了
+   （浮动态的触发改挂在下面那条 `.mirror-float-drag__reveal` + 胶囊的命中区）。
    ⚠️ 必须与主进程的 `mirrorScreenInsets()`（恒 0，上边没有任何一截）**同时**改 —— 只藏 DOM 不改内缩，
    画面会比主进程算的矮一截，圆角里当场露出 letterbox 黑条。 */
 .mirror-window.is-rail-float:not(.is-fullscreen) .mirror-titlebar {
   display: none;
 }
 
-/* **头部那条**：整窗宽 × `floatDragHeight`，既收 hover（触发 chrome 显形）又自己拖窗。
+/* **头部那条**：整窗宽 × `floatDragHeight`，就是**系统的**窗口拖拽区（2026-10-17 用户要回
+   「双击顶边」那条系统行为 ⇒ 之前那一版"渲染层自己 `window.moveTo`"整组删除）。
    `position: absolute` + DOM 排在画面之后 ⇒ 压在画面（`.mirror-screen` 是定位元素）上面；
    `z-index: 2` 只是把这条说死，不靠 DOM 顺序。
-   ⚠️ **`no-drag` 是必须的**（2026-10-17）：写着 `drag` 时这一整片是 Chromium 的**事件黑洞**
-   —— 指针进去一个事件都不发，`pointerenter` 永远不来、chrome 弹不出来。改成自己拖之后
-   （`window.moveTo`，见 `onFloatDragDown` 那组）它才收得到指针。
-   ⚠️ `pointer-events` 保持默认（`auto`）：它现在就是那个"鼠标移到头部"的落点。
+   ⚠️ drag 区里 Chromium **一个指针事件都不发** ⇒ 这条自己收不到 hover，"移到头部就弹"归下面那截
+   `no-drag` 触发带（同款问题 + 同款解法见 `.mirror-titlebar__reveal`）。
    ⚠️ 它压在画面顶部这一条上 ⇒ 画面最上面 `floatDragHeight` 那一条点不到（通知栏还有下面一截可拉）。
-   胶囊那一格不受影响（`.mirror-rail` 的 `z-index: 3` 在它上面）。 */
+   胶囊那一格不受影响（`.mirror-rail` 的 `z-index: 3` 在它上面、自己写 `no-drag`）。 */
 .mirror-float-drag {
   position: absolute;
   left: 0;
@@ -1939,6 +1922,20 @@ onBeforeUnmount(() => {
   width: 100%;
   height: var(--float-drag-height);
   z-index: 2;
+  -webkit-app-region: drag;
+}
+
+/* 压在拖窗区上面的那一截**触发带**（整窗宽 × `revealHeight`）：浮动态收 hover 的唯一入口
+   （指针从窗口外滑进来必经它）。顶层元素的 `app-region` 说了算 —— 父条写 `drag`，这一格写
+   `no-drag` 就收得到事件（`.mirror-titlebar__reveal` 同款，满屏那档实测过）。
+   ⚠️ 它**不绑 `pointerleave`**：往下踏进拖窗区那一下只会发一条 `relatedTarget = null` 的
+   `pointerout`（不是 leave），收线由 window 上的 `onScreenPointerOut` / `onScreenPointerMove` 判。 */
+.mirror-float-drag__reveal {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: var(--titlebar-reveal-height);
   -webkit-app-region: no-drag;
 }
 
@@ -1957,10 +1954,10 @@ onBeforeUnmount(() => {
 /* 胶囊的**命中区**：贴在窗口右上角，尺寸 = 胶囊 + 一圈外扩（四边由 padding 给）。
    ① 它**吃指针**（`pointer-events: auto`）—— 它必须**自己**收得到 `pointerenter` / `pointerleave`
       （面板收起时是 `pointer-events: none`，接不了事件）。它管的不是"进没进头部"（那是
-      `.mirror-float-drag` 的活），而是**贴着胶囊上下挪时别被判成离开**：这一块比头部那条高
+      `.mirror-float-drag__reveal` 那截触发带的活），而是**贴着胶囊上下挪时别被判成离开**：这一块比头部那条高
       （下沿到胶囊下面 `hitPad` 那圈），指针压在胶囊上时仍算"还在 chrome 上"。
-   ② `-webkit-app-region: no-drag`：它压在头部那条上（`z-index: 3` > 2），写 `drag` 就一个指针
-      事件都收不到（drag 区里 Chromium 不发事件）—— 头部那条已经不写 `drag` 了，这条照旧钉着。
+   ② `-webkit-app-region: no-drag`：它压在头部那条**系统拖窗区**上（`z-index: 3` > 2），写 `drag`
+      就一个指针事件都收不到（drag 区里 Chromium 不发事件），按下去也点不动里面那几颗。
    ③ **必须自己也是定位元素**才画得到画面上面 —— `.mirror-screen` 带 `position: relative`，
       定位元素在同一个层叠上下文里排在静态兄弟**之后** ⇒ 长条作为静态兄弟会被画面整个盖住
       （DOM 查出来 `opacity:1`、矩形也对，屏幕上却什么都没有，10-11 截图实锤过）。 */
@@ -2004,7 +2001,9 @@ onBeforeUnmount(() => {
   width: auto;
   height: var(--rail-capsule-height);
   margin: 0;
-  padding: 3px;
+  /* 窗口态这一档**整条胶囊就是那颗按钮**（用户 2026-10-17 第十三轮点了 W3）⇒ 不再留 `3px` 那圈
+     内边距去托一块"盘中盘"；左边那一截让给抓手（见下面 `.mirror-rail__grip`），右边 4px 收箭头。 */
+  padding: 0 4px 0 3px;
   border-radius: 999px;
   background: rgb(255 255 255 / 46%);
   /* ⚠️ **只写标准属性，别手写 `-webkit-backdrop-filter`**（真机验收踩到的坑，2026-10-16）：
@@ -2038,46 +2037,163 @@ onBeforeUnmount(() => {
   display: none;
 }
 
-/* 胶囊上的按键：小一号、不画灰底（玻璃面够浅，灰底会糊成一片），图标压深保证可读。 */
+/* 胶囊上那颗**展开键**（用户 2026-10-17 第十二轮「点击出现下拉的按钮很丑」→ 第十三轮点了 W3：
+   「**还是丑，加上文字，右边再加个下拉箭头**」+「**w3 好看**」）。
+   现：窗口态这一档**整条玻璃胶囊就是那颗按钮** —— 里面不再托一块白盘（那版是"盘中盘"，他否了），
+   文字「更多」+ 右边一个跟着开合翻向的箭头（▾ ↔ ▴）。
+   - 平时：透明、字 `rgb(0 0 0/70%)`（比原来那颗淡灰图标重一点，玻璃上要读得清字）。
+   - hover：淡白填充 `rgb(255 255 255/40%)` —— 这一档**必须自己写**（见下面那条特异性）。
+   - 开着：同一层淡白底 + 字与箭头转主色 `--rail-accent`（**不填蓝**，整条胶囊才 28 高，填实等于把胶囊点着）。
+     这层底不是装饰 —— 平时那档是透明的，形状全靠 hover，菜单一开指针滑进菜单会把 `:hover` 摘掉，
+     不自己穿上就是"键消失了"（用户点的正是这个，见下面 `.is-active` 那段）。
+   ⚠️ `:hover` 与 `.is-active` / `.is-active:hover` **必须逐条重述在浮动态这一组里**：基础样式那几条是
+   (0,2,0)/(0,3,0)，被这一组的 (0,5,0) 压掉 —— 少写一条就是"压上去没反应"或"开着看不见"
+   （10-16 那次「悬浮按钮点击后变为白色，和背景同色了」是同一个坑的另一个方向）。 */
 .mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__key {
-  width: 22px;
-  height: 22px;
-  background: transparent;
-}
-
-/* ⚠️ **「开着」那三颗（关屏 / 常驻 / Mac 键盘）必须把填色加回来** —— 用户 2026-10-16 第三条报的
-   「悬浮按钮点击后变为白色，和背景同色了」。
-   根因是**特异性**，不是值写错：上面那条 `.mirror-rail__key` 是 (0,4,0)，压过了基础样式里的
-   `.mirror-rail__key.is-active { background: var(--rail-accent) }`（(0,2,0)），却**没压过**同一组里的
-   `color: #fff` ⇒ 真机实测点击后 `bg: rgba(0,0,0,0)` + `color: rgb(255,255,255)`，
-   白图标画在 `rgba(255,255,255,0.46)` 的玻璃胶囊上 = 那颗按键当场消失。
-   ⇒ 这里按满屏那档同一条规矩把填色补回来（`--rail-accent` = 主窗口那颗主按钮同一个蓝）。
-   ⚠️ `:hover` 必须一并写：不写的话鼠标压上去反而又变回透明（基础样式那条 `.is-active:hover` 同样
-   被上面 (0,4,0) 压掉）。按下那一下的 `filter: brightness(0.9)` 走基础样式，不受影响。 */
-.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__key.is-active {
-  background: var(--rail-accent);
-}
-
-.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__key.is-active:hover {
-  background: var(--rail-accent-press);
-}
-
-/* 导航键那一组从"贴到长条底部"改成**横向接在后面**，并用一条细分隔线跟开关组分开
-   （满屏那两档仍是纵向一列 + `margin-top: auto` 压到底）。 */
-.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__keys {
-  flex-direction: row;
-  align-items: center;
+  width: auto;
+  height: 100%;
   gap: 2px;
-  margin-top: 0;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: transparent;
+  color: rgb(0 0 0 / 70%);
+  font-size: 12px;
+  line-height: 1;
 }
 
-.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__keys::before {
-  content: "";
-  width: 1px;
-  height: 14px;
-  margin: 0 3px;
-  background: rgb(0 0 0 / 14%);
+.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__key:hover {
+  background: rgb(255 255 255 / 40%);
 }
+
+/* 抓手默认不画（满屏那两档纵向没有可落区间，且那一档另有 `.mirror-rail__handle`），
+   只有窗口态那条胶囊亮出来 —— 判据见下面这条。 */
+.mirror-rail__grip {
+  display: none;
+}
+
+/* 胶囊左边那一小节**抓手**：三点 + `grab` 光标，把"这条能拖"画出来。
+   它自己不吃点按（拖仍由面板的 `onRailDragDown` 负责，按这里挪过 4px 就拖），
+   所以按下它**不会**开菜单 —— 开菜单只有隔壁那颗「更多」。 */
+.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__grip {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding: 0 1px 0 5px;
+  color: rgb(0 0 0 / 34%);
+  cursor: grab;
+}
+
+.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__grip:active {
+  cursor: grabbing;
+}
+
+.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__key.is-active,
+.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__key.is-active:hover {
+  /* **开着 = 鼠标压在上面的那个样子**（用户 2026-10-17：「下拉菜单出来的时候，下拉按钮…不要消失，
+     效果跟鼠标移上一样」）。W3 这一档平时是透明的（形状全靠 hover 那层淡白底）⇒ 菜单一开、指针滑进
+     菜单，`:hover` 掉了，键就退回"没有形状"那副样子，肉眼读作"键消失了"。
+     ⇒ 开着这一档自己把同一层底穿上（`/40%` 与 `:hover` 同值，别写成两个数，以后只会改到一个）。 */
+  background: rgb(255 255 255 / 40%);
+  color: var(--rail-accent);
+}
+
+/* ── 下拉菜单本体（`.mirror-rail-menu`，portal 到 `body`）─────────────────────────────
+   2026-10-17 长条上的按钮整组搬进这里（用户：「外面只留一个按钮，点击这个按钮会展开下拉，
+   其他按钮都在这个下拉里」）。窗口态做成**竖排卡片**、满屏那两档做成**纵向一列**（`--column`，
+   触发键贴窗口右缘、菜单往左边展开）。
+   ⚠️ scoped 样式吃不到它：portal 出去的那个 DOM 不带本组件的 `data-v`，而 reka 自己那套
+   `reka-dropdown-menu-content-` 前缀的动画与定位在产物里也没人定义 ⇒ 动画不挂载时元素会**留在
+   DOM**，没样式就是一块贴着内容的裸列表压在画面上。所以这里一律用**全局选择器**（`:global`）。
+   ⚠️ 底色/边框写死色值、不跟主题走：镜像页是另一份 CSS 产物，Tailwind 的 `@theme` 只发被用到的
+   令牌（同上面 `--rail-accent` 那段）。 */
+:global(.mirror-rail-menu) {
+  --rail-accent: #007aff;
+
+  min-width: 168px;
+  /* ⚠️ **必须显式抬层**（2026-10-17 真机报"点了没反应"的根因）：reka 的 portal 给外层容器写的是
+     `z-index: auto`（实测读数 `parent 223,40 168x215 pos=fixed z=auto`），而这一扇**透明无边框窗**里
+     画面那一层是视频合成层（WebGL canvas），它会盖在 `z-index: auto` 的兄弟之上 ⇒ 菜单**布局全对**
+     （矩形在窗口内、`opacity:1`、`visibility:visible`、样式都生效）却**一个像素都看不见**，
+     表现就是"那颗键点了没反应"。同一条判据实测：另一块**同样**"半透明白 + `backdrop-filter`"、
+     只是显式给了大 `z-index` 的元素照常画得出来 ⇒ 问题不是玻璃画法，是层级。
+     数值取 10：portal 那一层挂在 `body` 下，与 `#app` 是兄弟，而 `#app` 侧最高只到 `z-index: 3`
+     （胶囊命中区），抬过 3 就够，不用写天量。 */
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 14px;
+  border: 1px solid rgb(255 255 255 / 55%);
+  background: rgb(255 255 255 / 46%);
+  /* ⚠️ 只写标准属性，别手写 `-webkit-backdrop-filter`（10-16 那个坑：lightningcss 会把两条当
+     重复声明、只留前缀版，而当前 Chromium 不认前缀版 ⇒ 玻璃质感当场没了）。 */
+  backdrop-filter: blur(20px) saturate(180%);
+  box-shadow:
+    0 6px 18px rgb(0 0 0 / 20%),
+    inset 0 1px 0 rgb(255 255 255 / 55%);
+  color: rgb(0 0 0 / 75%);
+  font-size: 12px;
+  outline: none;
+  user-select: none;
+}
+
+/* 满屏那两档：面板本来就是 `#fbfbfb` 实色那块，菜单跟着做实色、贴右缘往左排一列。 */
+:global(.mirror-rail-menu--column) {
+  background: #fbfbfb;
+  border-color: rgb(0 0 0 / 8%);
+  backdrop-filter: none;
+}
+
+:global(.mirror-rail-menu__item) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+/* ⚠️ `[data-highlighted]` 与 `:hover` 共用这一条：那是 reka 给键盘导航（上下键）那一项的状态，
+   只写 `:hover` 时用键盘选菜单**看不见光标在哪一行**。这是补漏，不是改观感（鼠标路径一模一样）。 */
+:global(.mirror-rail-menu__item:hover),
+:global(.mirror-rail-menu__item[data-highlighted]) {
+  background: rgb(0 0 0 / 7%);
+}
+
+:global(.mirror-rail-menu__item:disabled) {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* 开关型那几行（关屏 / 常驻 / Mac 键盘）**开着要看得出来** —— 与长条上那几颗同一个规矩：
+   填实的主色 + 白字（10-16 用户报过「点击后变白、和背景同色」，那次的根因是没把填色补回来）。
+   ⚠️ 2026-10-17 试过改成"行尾一个勾"（macOS 原生菜单那套），他当场否回：「下拉还是之前的好看」
+   ⇒ 整组退回填蓝，别再照"原生菜单更规范"重提。 */
+:global(.mirror-rail-menu__item.is-active) {
+  background: var(--rail-accent);
+  color: #fff;
+}
+
+:global(.mirror-rail-menu__item.is-active:hover) {
+  background: var(--rail-accent);
+  filter: brightness(0.92);
+}
+
+:global(.mirror-rail-menu__sep) {
+  height: 1px;
+  margin: 4px 6px;
+  border: none;
+  background: rgb(0 0 0 / 12%);
+}
+
 
 /* ── 全屏那一屏（`.is-fullscreen`，判据由主进程 `mirror:fullscreen` 推过来）────────────────
    照 AndroMeld 那个样子：一块明亮的底、手机在一格、右侧那条常驻在另一格。 */
@@ -2233,12 +2349,12 @@ onBeforeUnmount(() => {
   background: rgb(0 0 0 / 14%);
 }
 
-/* 开关型按键（关屏 / 常驻 / Mac 键盘）**按下去要一眼看得出来**（用户 10-11：
-   「悬浮窗按钮选中状态不明显」）。原来只是把灰底从 5% 压到 14% —— 在 `#fbfbfb` 那块面板上
-   几乎分不出来。改成**填实的主色**（与主窗口那颗主按钮同一个蓝）+ 白图标：深浅对调，扫一眼
-   就知道哪几颗开着。色值出处与"为什么不能写 `var(--color-accent)`"见上面 `--rail-accent`。
+/* 「开着」那档填实主色 + 白图标（用户 10-11：「悬浮窗按钮选中状态不明显」—— 原来只把灰底从 5%
+   压到 14%，在 `#fbfbfb` 那块面板上几乎分不出来；深浅对调才扫得出来）。
    ⚠️ 这三条必须排在 `:hover` / `:active` **后面**：特异性都是两个选择器，靠源码顺序决胜，
-   否则鼠标压上去时高亮会被灰底盖掉。 */
+   否则鼠标压上去时高亮会被灰底盖掉。
+   ⚠️ 10-17 起条上只剩那颗展开键（三颗开关进了下拉），这一段现在只管**满屏那档**那颗；
+   窗口态那一档的开/着走上面浮动态那一组（白盘 + 主色图标，不填蓝）。 */
 .mirror-rail__key.is-active {
   background: var(--rail-accent);
   color: #fff;
@@ -2254,19 +2370,20 @@ onBeforeUnmount(() => {
   filter: brightness(0.9);
 }
 
+/* 满屏那档：那条只有 86 宽、纵向一列 ⇒ **不显文字**，只留箭头（箭头同时放大回 16，
+   与那一档 44×44 的按键成比例）。窗口态的「更多 ▾」见上面浮动态那一组。 */
+.mirror-window.is-fullscreen .mirror-rail__key-label {
+  display: none;
+}
+
+.mirror-window.is-fullscreen .mirror-rail__key-caret {
+  width: 16px;
+  height: 16px;
+}
+
 .mirror-rail__key:disabled {
   opacity: 0.5;
   cursor: default;
-}
-
-/* 导航键那一组：贴到长条最底部（`margin-top: auto` 吃掉中间所有余量，不用绝对定位）。
-   按键的说明走 `title` 系统 tooltip —— 条里不留文字行（占位标签那一版他说没原来好看）。 */
-.mirror-rail__keys {
-  margin-top: auto;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 10px;
 }
 
 /* ── 那层 chrome 涂装：**一整块**（2026-10-13 第四稿）────────────────────────────────

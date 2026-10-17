@@ -317,8 +317,9 @@ export const MIRROR_TITLEBAR = {
    * 右侧和上边都要展示边框」，10-12 实测才定位到根因）：整条 `-webkit-app-region: drag` 时
    * Chromium **不把指针事件送进 DOM**（探针：从画面中间一步一步移到 y=14，一路只有 y≥30 的事件，
    * 进到 drag 区那一步连 `pointermove` 都没有）⇒ "贴上边"这条臂永远收不到信号，chrome 不出来。
-   * 所以真正算触发区的只有这 `revealHeight` 那一截（`no-drag`，见 `App.vue` 的 `.mirror-titlebar__reveal`），
-   * 剩下 16px 照样能拖着窗口走。
+   * ⚠️ 这条在实际窗口里**只剩"触发带高度"那一用**（2026-10-16 起 `mirrorRailFloats` 恒真 ⇒ 永远走
+   * "浮动态"那套，整条标题栏不画）：浮动态那条顶边（`floatDragHeight`）现在**也**给系统当拖窗区，
+   * 于是它的触发带同样只有顶上这 12px 收得到事件（DOM 是 `App.vue` 的 `.mirror-float-drag__reveal`）。
    */
   revealHeight: 12,
   /** 最左那颗的 x（从窗口内容区左沿量，AppKit 那个坐标系的惯例）。 */
@@ -328,11 +329,13 @@ export const MIRROR_TITLEBAR = {
   /** 名称与三颗之间留这一点。 */
   nameGap: 10,
   /**
-   * **浮动态**顶边那条：整窗宽 × 这么高（CSS px）—— 它同时是**拖窗区**与**chrome 的显形触发区**。
+   * **浮动态**顶边那条：整窗宽 × 这么高（CSS px）= **系统的拖窗区**（`-webkit-app-region: drag`）。
    *
    * 为什么要有它：浮动态整条标题栏都不存在（见上面那段），拖窗区跟着一起没了 —— 窗口拖不动。
    * 用户 2026-10-14 第四条定的形状是**顶边整条**（「像标题栏一样抓顶边就能拖」），
    * 代价 = 画面顶部这一条收不到触控（通知栏那条还有下面一截可拉）。
+   * ⚠️ 它**不**负责显形触发：drag 区里 Chromium 不发指针事件，收 hover 的是压在它上面的那截
+   * `no-drag` 触发带（`revealHeight`，见 `App.vue` 的 `.mirror-float-drag__reveal`）。
    *
    * ⚠️ **第一版是左上角 80×28 的小方块**（宽 = `mirrorTitlebarNameLeft()`），被用户当场打回
    * （「app 投屏后不能拖拽了」）：那块地方**本来就盖着三颗彩虹键**，而三颗是 AppKit 画在网页内容
@@ -357,11 +360,13 @@ export const MIRROR_TITLEBAR = {
    * 前两次是"整条全宽"的加高、三颗跟着让位（等式成立）；这一次三颗同时要上移 ⇒ 压进去。
    * 连带：胶囊跟三颗中线对齐（`mirrorRailTop`）⇒ 一起上移。
    *
-   * ⚠️ **2026-10-17 起这条不再是 `-webkit-app-region: drag`**：那一整片是 Chromium 的**事件黑洞**
-   * （指针进去一个事件都不发），而用户这一轮要「**鼠标移动到头部可拖拽的地方**就展示出来」——
-   * 同一条带既要收 hover 又要能拖，只能二选一。现在改成渲染层自己拖窗（`App.vue` 的
-   * `onFloatDragDown` 那一组，`window.moveTo` 实测生效），这一条因此**收得到指针事件**。
-   * 取舍与实测见 `docs/NATIVE_MIRROR.md` 第八轮。
+   * ⚠️ **这一条就是系统的 `-webkit-app-region: drag` 拖窗区**（2026-10-17 用户「双击拖拽栏不能全屏了，
+   * 直接用系统默认的」⇒ 把第八轮那版"渲染层自己 `window.moveTo`"整组删掉，行为交回系统：拖动、
+   * **双击顶边缩放**（落点跟 macOS「系统设置 → 桌面与程序坞 → 双击窗口标题栏」那一档）、
+   * 拖到别的显示器 / 空间）。代价回到 hover：drag 区里 Chromium 一个指针事件都不发 ⇒
+   * "移到头部就弹"改由压在它上面的那一截 `no-drag` 触发带接
+   * （`revealHeight`，DOM 是 `App.vue` 的 `.mirror-float-drag__reveal`；顶边整条仍是用户的原话
+   * 「像标题栏一样抓顶边就能拖」）。取舍的取证见 `docs/NATIVE_MIRROR.md` 第八轮。
    */
   floatDragHeight: 26,
   /**
