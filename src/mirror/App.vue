@@ -73,17 +73,18 @@ const edgeToEdge = computed(() => fullscreen.value && virtualDisplay.value)
  * 长条的触发判据。**2026-10-16 起分两条路**（用户这一轮点的显隐方式是「鼠标移入到上边悬浮按钮区域才显示」）：
  *
  * **窗口态**（唯一形态：窗口 = 画面，操作条是浮在画面顶部右侧的一条玻璃胶囊）——
- * 触发区是**两块 DOM**，都由元素自己的 `pointerenter` 接（收线见下面 `onScreenPointerOut` /
- * `onScreenPointerMove` 那两条）：
- * ① 头部那条顶边的 `no-drag` 触发带（`.mirror-float-drag__reveal`，整窗宽 × `revealHeight`）——
- *    用户 2026-10-17「鼠标移动到头部可拖拽的地方就展示出来」。⚠️ 那条本身是**系统拖窗区**
- *    （`-webkit-app-region: drag`，2026-10-17 把「双击顶边」那套系统行为要回来了），drag 区里
- *    Chromium 不发指针事件 ⇒ 能收 hover 的只有顶上这一截；剩下的 12–26px 只能拖、不能触发显形。
- * ② 胶囊自己的命中区（`.mirror-rail` = 胶囊 + 一圈外扩）—— 让它"贴着胶囊上下挪"时也保持显形。
- * 理由：胶囊浮在画面上、宽度随内容变（按钮数随条件渲染：桌面模式那颗只在采主屏那档出），
- * 它的命中区正是 DOM 自己知道的那个矩形；按坐标另算一套只会两边漂。
- * 这一路的**进**都挂 DOM；**出**要按坐标补一次（顶条是 drag 区、发不出 `pointerleave`），
- * 所以在 `onScreenPointerMove` / `onScreenPointerOut` 里各有一小段窗口态分支。
+ * 顶边那条 0–26px **整条是系统的拖窗区**（`-webkit-app-region: drag`；2026-10-17 先把「双击顶边缩放」
+ * 那套系统行为要回来，同日第十七轮又点「顶边整条给拖」，删掉了原先挖在里面的那截 12px `no-drag`
+ * 触发带 —— 它让顶边最上 12px 拖不动）。drag 区里 Chromium 一个指针事件都不发 ⇒ 显形只有两个入口：
+ * ① 指针**从画面里往上踏进**那条 drag 区：那一下发一条 `relatedTarget = null` 的 `pointerout`
+ *    （坐标 = 新位置），由 `onScreenPointerOut` 认成"还在 chrome 上"；
+ * ② 胶囊自己的命中区（`.mirror-rail` = 胶囊 + 一圈外扩）自己 `pointerenter` → poke，
+ *    顺便让"贴着胶囊上下挪"也保持显形。
+ * ⚠️ 对价（用户知情选的）：**鼠标从窗口外直接压到顶边不显形** —— 要弹就得先在画面里往上推一下。
+ * 理由（②为什么按 DOM 不按坐标）：胶囊浮在画面上、宽度随内容变（按钮数随条件渲染：桌面模式那颗
+ * 只在采主屏那档出），它的命中区正是 DOM 自己知道的那个矩形；按坐标另算一套只会两边漂。
+ * 这一路的**进**是①那条 pointerout 与②的 pointerenter；**出**要按坐标补一次（顶条发不出
+ * `pointerleave`），所以在 `onScreenPointerMove` / `onScreenPointerOut` 里各有一小段窗口态分支。
  *
  * **满屏那两档**仍按坐标判 —— chrome 是一个 **L 形**（右边长条 + 上边那条），两条臂都算触发区
  * （用户 2026-10-12「鼠标移动到右侧和上边都要展示边框」）。进 `fullscreenWidth`（横）/
@@ -105,17 +106,17 @@ const CHROME_EXIT = {
   y: MIRROR_TITLEBAR.revealHeight + 120,
 }
 /**
- * **浮动态顶边那条是系统的 `-webkit-app-region: drag`**（用户 2026-10-17 要回系统那套附加行为：
- * 双击顶边缩放 / 把窗口拖到别的显示器 · 空间）。drag 区里 Chromium 一个指针事件都不发 ⇒
- * 显形信号只能来自压在它上面的那一截 `no-drag` **触发带**（`.mirror-float-drag__reveal`，
- * 整窗宽 × `MIRROR_TITLEBAR.revealHeight`）：从窗口外滑进来必经那一条 ⇒ 贴上边照样弹。
- *
- * ⚠️ 两条边界都是"drag 区没有事件"换来的：
- * - 指针从触发带**往下踏进 drag 那一片**：只发一条 `relatedTarget = null` 的 `pointerout`，
- *   坐标就是新位置 ⇒ `clientY` 落在顶条区间里判成"还在 chrome 上"（poke），更外才是真离开窗口；
- * - 指针**停在 drag 那一片里**：之后再无任何事件，收不到那条带自己的 `pointerleave` ⇒
- *   顶条以下改由 window 上的 `pointermove` 收线（事件能到那里必然已在 chrome 之外；
- *   胶囊命中区除外，它压在那条上面、自己 poke）。
+ * **浮动态顶边那条整条是系统的 `-webkit-app-region: drag`**（2026-10-17 用户先要回系统那套附加行为
+ * —— 双击顶边缩放 / 拖到别的显示器 · 空间；同日第十七轮又点「**顶边整条给拖**」⇒ 原来挖在那条上面的
+ * 那截 12px `no-drag` 触发带**删掉**，因为它让顶边最上 12px 拖不动，他报「不是从最顶部往下都能拖拽」）。
+ * drag 区里 Chromium 一个指针事件都不发 ⇒ 这一条自己收不到 hover，显形只剩两个入口：
+ * ① 指针从画面里**往上踏进 drag 那一片** —— 那一下只发一条 `relatedTarget = null` 的 `pointerout`，
+ *    坐标就是新位置 ⇒ `onScreenPointerOut` 认成"还在 chrome 上"（poke）；
+ * ② 右上角那条胶囊的命中区（`.mirror-rail` 自己 `no-drag`，`pointerenter` → poke）。
+ * ⚠️ **对价（他知情选的）**：鼠标从窗口外**直接**压到顶边不会显形（那一片一个事件都不发）——
+ * 要弹就得先在画面里往上推一下，或者去贴右上角那条胶囊。
+ * ⚠️ 指针**停在 drag 那一片里**同样没有事件 ⇒ 顶条以下由 window 上的 `pointermove` 收线
+ *    （事件能到那里必然已在 chrome 之外；胶囊命中区除外，它自己 poke）。
  */
 function isOnRailHit(target) {
   return target instanceof Element && target.closest('.mirror-rail') !== null
@@ -139,20 +140,15 @@ function onScreenPointerMove(event) {
  * ② 指针**踏进 `-webkit-app-region: drag` 那一片**（Chromium 根本不往 DOM 发事件，进来这一下只发一条
  *    pointerout，坐标就是新位置）。
  *
- * 两档分开判：
- * - **浮动态**：②只可能在顶边那条里 ⇒ 用触发带的下沿与那条的下沿（`revealHeight` < y ≤ `floatDragHeight`）
- *   认它，压在那一段就 poke、其余（含 y ≤ 触发带 = 从顶边滑出窗口）走 `leave`（延 1 秒收）；
- * - **满屏那两档**：顶条是 `MIRROR_TITLEBAR.height`（28），但这条界一直读的是 `floatDragHeight`（26）——
+ * 两档共用一条界：`clientY ≤ floatDragHeight` = ②（顶边那条 drag 区里）⇒ poke；更外 = ①⇒ 延 1 秒收。
+ * ⚠️ 满屏那档的顶条其实是 `MIRROR_TITLEBAR.height`（28），这条界一直读 `floatDragHeight`（26）——
  *   少认那 2px 只会让"停在顶条最下沿"提早 1 秒收，无害，数值再动也不改这条。
+ * ⚠️ 反过来从 drag 区里**滑出窗口**（左右两侧那 26px 高度）一个事件都没有 ⇒ 收不到这一次 poke 之后
+ *   的离开，chrome 会挂着，直到下一次窗口内的 `pointermove` 才收（顶边整条给拖的另一条对价）。
  */
 function onScreenPointerOut(event) {
   if (event.relatedTarget) return
-  // 满屏那档：整条顶边都算"踏进 drag 区"（那一屏指针出不了窗口顶边）。
-  // 浮动态只认触发带**以下**那一截 —— 触发带自己是 `no-drag`，在它里面消失 = 指针从顶边滑出了窗口。
-  const inDragBand =
-    event.clientY <= MIRROR_TITLEBAR.floatDragHeight &&
-    (fullscreen.value || event.clientY > MIRROR_TITLEBAR.revealHeight)
-  if (inDragBand) {
+  if (event.clientY <= MIRROR_TITLEBAR.floatDragHeight) {
     reveal.poke()
     return
   }
@@ -1425,14 +1421,14 @@ onBeforeUnmount(() => {
            **之上**的 ⇒ 方块中间一大块根本抓不到。现在整条铺开、三颗的落点收进 `floatLightX/Y`。
            ⚠️ 2026-10-17 第十一条起三颗**压进这条里**（不再"让开"）：那条让位等式的理由只对了一半
            —— 三颗只吃"按下"、不吃"移动"（探针台实测）⇒ hover 照常，只有灯本身那一小块按下去是点灯。
-           ⚠️ drag 区里 Chromium 一个指针事件都不发 ⇒ "移到头部就弹"不能挂在这条上，靠的是压在它
-           上面的那一截 `no-drag` **触发带**（下面那个 `__reveal`，整窗宽 × `revealHeight` = 12px，
-           从窗口外滑进来必经它）。剩下 12–26 那一截只能拖窗，收不到 hover —— 与满屏那档的顶条同款。
+           ⚠️ **整条 0–26 都是拖窗区，不再挖那条 `no-drag` 触发带**（用户 2026-10-17 第十七轮：
+           「拖拽有问题，好像不是从最顶部往下都能拖拽」⇒ 给他两个分法他点了"顶边整条给拖"）。
+           代价说死：drag 区里 Chromium 一个指针事件都不发 ⇒ **鼠标从窗口外直接压到顶边不会显形**，
+           必须先在画面里往上推（跨进 drag 区那一下会发一条 `relatedTarget = null` 的 `pointerout`，
+           由 `onScreenPointerOut` 接住当"还在 chrome 上"），或者贴到右上角那条胶囊的命中区上。
            ⚠️ 胶囊那一格另有自己的命中区（`.mirror-rail`，`z-index: 3` 在这条**上面**、写 `no-drag`），
            所以"贴着胶囊上下挪"不会被判成离开，按下去拖的也是胶囊不是窗口。 -->
-      <div v-if="railFloating && !fullscreen" class="mirror-float-drag" aria-hidden="true">
-        <div class="mirror-float-drag__reveal" @pointerenter="reveal.poke()"></div>
-      </div>
+      <div v-if="railFloating && !fullscreen" class="mirror-float-drag" aria-hidden="true"></div>
       <!-- 画面：位置与尺寸固定（= 窗口减掉那圈黑框与右边那条长条，两边同一个出处 `mirrorScreenInsets()`）。 -->
       <div class="mirror-frame" @pointerdown="focusMacText()">
         <!-- 屏内各层在同一格里叠，压在画面上的是后面的兄弟节点；`attachCanvas()` 会清空
@@ -1509,12 +1505,13 @@ onBeforeUnmount(() => {
            挂格子上两种状态都由同一条 `pointermove`（冒泡上来）接住。 -->
       <!-- 操作条：**命中区 + 胶囊**两层。
            窗口态（唯一形态）它是浮在画面顶部右侧的一条玻璃胶囊（`.is-rail-float` 那一组样式），
-           鼠标**移进头部那条或这一块**才淡入：进头部（`.mirror-float-drag__reveal` 那截触发带）弹出来是用户 2026-10-17
-           点的「鼠标移动到头部可拖拽的地方就展示出来」；这里的命中区（= 胶囊 + 一圈外扩
+           鼠标**移进顶边那条 drag 区（从画面里往上推）或这一块**才淡入：「移到头部就弹」是用户 2026-10-17 点的，
+           顶边那条自己发不出事件（第十七轮起整条归系统拖窗），所以这里的命中区（= 胶囊 + 一圈外扩
            `MIRROR_RAIL.hitPad`）接着管"贴着胶囊上下挪"那一段 —— 它比头部那条高，指针压在胶囊上时
            仍算"还在 chrome 上"。它自己不接点按，只有显形的面板与按键接（见样式那两条）。
            两处触发都不走 window 的坐标判据：命中区正是 DOM 自己知道的那个矩形，按坐标另算只会两边漂。
-           满屏那两档另有排法（真全屏占一格、桌面模式浮在右上），触发仍走坐标判（`onScreenPointerMove`），
+           满屏那两档另有排法（2026-10-17 起**两档都是浮在画面上**：真全屏浮右上、桌面模式也浮右上，
+           只是面板本身仍是纵向那一列白胶囊），触发仍走坐标判（`onScreenPointerMove`），
            这里的 `pointerenter/leave` 对它们无害：那一档指针本来就在画面里。 -->
       <div class="mirror-rail" ref="railSlot" @pointerenter="reveal.poke()" @pointerleave="revealLeaveGuarded()">
         <!-- 面板：窗口态是**横向一条**（2026-10-17 起只剩一颗展开键，其余按钮全在它落下来的下拉里）；
@@ -1523,7 +1520,7 @@ onBeforeUnmount(() => {
              窗口态这条胶囊**可拖**（用户 2026-10-16：「右侧操作栏可拖动」）：**按住它挪过 4px** 就拖
              （按在按钮上不动仍是点那个按钮 —— 胶囊里几乎全是按钮，只认"抓空白处"等于没法拖），
              落点写进 `--rail-x/y`；双击空白处回默认位置。满屏那两档不进这条路。 -->
-        <div ref="railPanel" class="mirror-rail__panel" :class="{ 'is-shown': railShown }"
+        <div ref="railPanel" class="mirror-rail__panel" :class="{ 'is-shown': railShown, 'is-open': menuOpen }"
           @pointerdown="onRailDragDown" @click.capture="onRailClickCapture" @dblclick="onRailReset">
           <!-- ⚠️ 拖动**不在这里挂 `pointermove/up`**：按下之后指针可能立刻滑出胶囊（空白只有
                3px 边距 + 2px 缝），挂面板上就收不到 move、"按住往外拖"当场哑掉。那两条按需挂到
@@ -1539,23 +1536,20 @@ onBeforeUnmount(() => {
                **所有窗口档统一下拉**（下拉里放全部按钮，不只是导航三颗）。
                按钮的文案直接写在条上，原来的 tooltip 整套餐点撤掉 —— 菜单里每项都有字，气泡是重复。
                ⚠️ 菜单开着时长条不许收（portal 出去的面板在命中区之外），判据说见 `menuOpen` 那段。 -->
-          <!-- **抓手**（用户 2026-10-17：「体现一下悬浮按钮可以拖动」）：窗口态这条胶囊能拖是 10-16 定的，
-               但 W3 那一档"整条胶囊就是按钮"之后，指针落哪儿都是 `cursor: pointer` ⇒ 系统层面根本看不出来
-               能拖。这一小节给它一个自己的形状：三点 + `cursor: grab`（按下变 `grabbing`），
-               它**不是按钮**（不挂点按、不 `stopPropagation`）—— 拖仍走面板那条 `onRailDragDown`
-               （按在这里挪过 4px 就拖，与按在空白处同一条路），点它也不开菜单（触发键是隔壁那颗）。
-               满屏那两档不画（那一档纵向没有可落区间，且已有 `.mirror-rail__handle` 那套）。 -->
-          <span class="mirror-rail__grip" aria-hidden="true">
-            <Icon icon="lucide:grip-vertical" :width="12" :height="12" />
-          </span>
+          <!-- **抓手那三点已经并进下面那颗按钮里**（用户 2026-10-17：「文字和拖拽图标 div 合成一个，
+               不要分开」）。它从来不是另一条功能 —— 拖本来就归面板那条 `onRailDragDown`（按住哪儿挪过
+               4px 都拖），所以并成一颗之后行为不变：点 = 开菜单，按住拖 = 挪胶囊。
+               满屏那两档不画那三点（那一档纵向没有可落区间，且已有 `.mirror-rail__handle` 那套），
+               判据在 CSS 的 `.mirror-rail__key-grip` 那两条。 -->
           <DropdownMenuRoot v-model:open="menuOpen">
             <DropdownMenuTrigger as-child>
               <button type="button" class="mirror-rail__key" :class="{ 'is-active': menuOpen }" :aria-expanded="menuOpen">
-                <!-- **文字 + 右边一个下拉箭头**（用户 2026-10-17 第十三轮：「还是丑，加上文字，右边再加个
-                     下拉箭头」）。词照竞品：`mirror.menu.more_options` = 「更多」。
+                <!-- **三点 + 文字 + 右边一个下拉箭头**（三点是用户 2026-10-17「体现一下悬浮按钮可以
+                     拖动」加的，同一天并进这颗按钮）。文字词照竞品：`mirror.menu.more_options` = 「更多」。
                      ⚠️ 有字之后**不再挂 `aria-label`**：按钮的可访问名就是里面这两个字，再挂一个反而把
                      reka 菜单的 `aria-labelledby`（指向触发键）带偏。
-                     箭头跟着开合翻向（▾ ↔ ▴）。满屏那档不显字（那条只有 86 宽、纵向一列），见 CSS。 -->
+                     箭头跟着开合翻向（▾ ↔ ▴）。满屏那档不显字、也不画那三点（那条只有 86 宽、纵向一列），见 CSS。 -->
+                <Icon class="mirror-rail__key-grip" icon="lucide:grip-vertical" :width="12" :height="12" />
                 <span class="mirror-rail__key-label">更多</span>
                 <Icon class="mirror-rail__key-caret" :icon="menuOpen ? 'lucide:chevron-up' : 'lucide:chevron-down'"
                   :width="14" :height="14" />
@@ -1900,7 +1894,7 @@ onBeforeUnmount(() => {
 }
 
 /* 整条标题栏不存在（用户 2026-10-14：「上边头部就去掉……标题去掉」）：名称没了、那条的触发带也没了
-   （浮动态的触发改挂在下面那条 `.mirror-float-drag__reveal` + 胶囊的命中区）。
+   （浮动态的触发只剩"从画面里往上踏进顶条"那条 `pointerout` + 胶囊的命中区 —— 顶条整条归系统拖窗）。
    ⚠️ 必须与主进程的 `mirrorScreenInsets()`（恒 0，上边没有任何一截）**同时**改 —— 只藏 DOM 不改内缩，
    画面会比主进程算的矮一截，圆角里当场露出 letterbox 黑条。 */
 .mirror-window.is-rail-float:not(.is-fullscreen) .mirror-titlebar {
@@ -1911,8 +1905,10 @@ onBeforeUnmount(() => {
    「双击顶边」那条系统行为 ⇒ 之前那一版"渲染层自己 `window.moveTo`"整组删除）。
    `position: absolute` + DOM 排在画面之后 ⇒ 压在画面（`.mirror-screen` 是定位元素）上面；
    `z-index: 2` 只是把这条说死，不靠 DOM 顺序。
-   ⚠️ drag 区里 Chromium **一个指针事件都不发** ⇒ 这条自己收不到 hover，"移到头部就弹"归下面那截
-   `no-drag` 触发带（同款问题 + 同款解法见 `.mirror-titlebar__reveal`）。
+   ⚠️ drag 区里 Chromium **一个指针事件都不发** ⇒ 这一条收不到任何 hover：显形靠"从画面里往上推进来"
+   那一条 `pointerout`（`onScreenPointerOut`）与右上角胶囊命中区，**从窗口外直接压到顶边不显形**
+   （2026-10-17 第十七轮用户在这条与"挖一截 no-drag 触发带"之间点了前者 —— 触发带那版会让顶边
+   最上 12px 拖不动，他报「不是从最顶部往下都能拖拽」）。
    ⚠️ 它压在画面顶部这一条上 ⇒ 画面最上面 `floatDragHeight` 那一条点不到（通知栏还有下面一截可拉）。
    胶囊那一格不受影响（`.mirror-rail` 的 `z-index: 3` 在它上面、自己写 `no-drag`）。 */
 .mirror-float-drag {
@@ -1923,20 +1919,6 @@ onBeforeUnmount(() => {
   height: var(--float-drag-height);
   z-index: 2;
   -webkit-app-region: drag;
-}
-
-/* 压在拖窗区上面的那一截**触发带**（整窗宽 × `revealHeight`）：浮动态收 hover 的唯一入口
-   （指针从窗口外滑进来必经它）。顶层元素的 `app-region` 说了算 —— 父条写 `drag`，这一格写
-   `no-drag` 就收得到事件（`.mirror-titlebar__reveal` 同款，满屏那档实测过）。
-   ⚠️ 它**不绑 `pointerleave`**：往下踏进拖窗区那一下只会发一条 `relatedTarget = null` 的
-   `pointerout`（不是 leave），收线由 window 上的 `onScreenPointerOut` / `onScreenPointerMove` 判。 */
-.mirror-float-drag__reveal {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 100%;
-  height: var(--titlebar-reveal-height);
-  -webkit-app-region: no-drag;
 }
 
 .mirror-window.is-rail-float:not(.is-fullscreen) .mirror-main>* {
@@ -1954,7 +1936,7 @@ onBeforeUnmount(() => {
 /* 胶囊的**命中区**：贴在窗口右上角，尺寸 = 胶囊 + 一圈外扩（四边由 padding 给）。
    ① 它**吃指针**（`pointer-events: auto`）—— 它必须**自己**收得到 `pointerenter` / `pointerleave`
       （面板收起时是 `pointer-events: none`，接不了事件）。它管的不是"进没进头部"（那是
-      `.mirror-float-drag__reveal` 那截触发带的活），而是**贴着胶囊上下挪时别被判成离开**：这一块比头部那条高
+      顶边那条 drag 区的活 —— 它发不出事件），而是**贴着胶囊上下挪时别被判成离开**：这一块比头部那条高
       （下沿到胶囊下面 `hitPad` 那圈），指针压在胶囊上时仍算"还在 chrome 上"。
    ② `-webkit-app-region: no-drag`：它压在头部那条**系统拖窗区**上（`z-index: 3` > 2），写 `drag`
       就一个指针事件都收不到（drag 区里 Chromium 不发事件），按下去也点不动里面那几颗。
@@ -2002,7 +1984,7 @@ onBeforeUnmount(() => {
   height: var(--rail-capsule-height);
   margin: 0;
   /* 窗口态这一档**整条胶囊就是那颗按钮**（用户 2026-10-17 第十三轮点了 W3）⇒ 不再留 `3px` 那圈
-     内边距去托一块"盘中盘"；左边那一截让给抓手（见下面 `.mirror-rail__grip`），右边 4px 收箭头。 */
+     内边距去托一块"盘中盘"；左右各让一点给按钮里的三点与箭头。 */
   padding: 0 4px 0 3px;
   border-radius: 999px;
   background: rgb(255 255 255 / 46%);
@@ -2029,6 +2011,20 @@ onBeforeUnmount(() => {
 
 .mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__panel:active {
   cursor: grabbing;
+}
+
+/* 胶囊**自己**就是那颗按钮的状态面（用户 2026-10-17 第十九轮：「菜单开着不好看，一个按钮外边又套了
+   一层，改成就一个按钮」）⇒ 悬停/开着都只改这一层，里面那棵按钮不再自己穿底。
+   ⚠️ 第十四轮那条"开着要像鼠标压着"的要求**没有作废**，只是换了承载：那层底从按钮挪到这里，
+   菜单开着时指针滑进菜单（`:hover` 掉了）也照样亮着。
+   ⚠️ 这两条要排在上面那条浮动态面板规则**之后**且各带自己的伪类/类 ⇒ 特异性 (0,6,0) 盖过基础 (0,5,0)。 */
+.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__panel:hover {
+  background: rgb(255 255 255 / 56%);
+}
+
+.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__panel.is-open {
+  background: rgb(255 255 255 / 66%);
+  border-color: rgb(255 255 255 / 75%);
 }
 
 /* 窗口态不画把手：胶囊钉在顶部右侧、纵向没有可落区间（`clampRailTop` 只会回 0），
@@ -2061,39 +2057,19 @@ onBeforeUnmount(() => {
   line-height: 1;
 }
 
-.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__key:hover {
-  background: rgb(255 255 255 / 40%);
-}
-
-/* 抓手默认不画（满屏那两档纵向没有可落区间，且那一档另有 `.mirror-rail__handle`），
-   只有窗口态那条胶囊亮出来 —— 判据见下面这条。 */
-.mirror-rail__grip {
-  display: none;
-}
-
-/* 胶囊左边那一小节**抓手**：三点 + `grab` 光标，把"这条能拖"画出来。
-   它自己不吃点按（拖仍由面板的 `onRailDragDown` 负责，按这里挪过 4px 就拖），
-   所以按下它**不会**开菜单 —— 开菜单只有隔壁那颗「更多」。 */
-.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__grip {
-  display: flex;
-  align-items: center;
-  height: 100%;
-  padding: 0 1px 0 5px;
+/* 按钮里那三点**抓手**（用户 2026-10-17：「右上角悬浮下拉按钮文字和拖拽图标div合成一个，不要分开」
+   ⇒ 它不再是单独一格，只是这颗按钮里的一个图标；拖本来就走面板那条 `onRailDragDown`（按住哪儿
+   挪过 4px 都拖），所以并成一颗之后行为不变：点 = 开菜单，按住拖 = 挪胶囊。
+   颜色比文字淡一档，让它读作"把手"而不是第二个按钮。⚠️ 满屏那档不画（下面那条 `is-fullscreen`
+   与文字一起藏，那一档另有 `.mirror-rail__handle`；且那条只有 86 宽）。 */
+.mirror-rail__key .mirror-rail__key-grip {
   color: rgb(0 0 0 / 34%);
-  cursor: grab;
 }
 
-.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__grip:active {
-  cursor: grabbing;
-}
 
-.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__key.is-active,
-.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__key.is-active:hover {
-  /* **开着 = 鼠标压在上面的那个样子**（用户 2026-10-17：「下拉菜单出来的时候，下拉按钮…不要消失，
-     效果跟鼠标移上一样」）。W3 这一档平时是透明的（形状全靠 hover 那层淡白底）⇒ 菜单一开、指针滑进
-     菜单，`:hover` 掉了，键就退回"没有形状"那副样子，肉眼读作"键消失了"。
-     ⇒ 开着这一档自己把同一层底穿上（`/40%` 与 `:hover` 同值，别写成两个数，以后只会改到一个）。 */
-  background: rgb(255 255 255 / 40%);
+.mirror-window.is-rail-float:not(.is-fullscreen) .mirror-rail__key.is-active {
+  /* 按钮自己**只改字色**：那层"开着/悬停"的底已经挪到胶囊（`.mirror-rail__panel`）身上 ——
+     按钮本来就铺满胶囊，再自己穿一层就是"按钮外面又套一层"（用户 2026-10-17 第十九轮点的这个）。 */
   color: var(--rail-accent);
 }
 
@@ -2196,22 +2172,21 @@ onBeforeUnmount(() => {
 
 
 /* ── 全屏那一屏（`.is-fullscreen`，判据由主进程 `mirror:fullscreen` 推过来）────────────────
-   照 AndroMeld 那个样子：一块明亮的底、手机在一格、右侧那条常驻在另一格。 */
-.mirror-window.is-fullscreen {
-  /* ⚠️ macOS 全屏那一屏背后**不是桌面**：窗口本体透明，在那儿就是一块黑（用户 10-10「背景不要黑色」）。
-     所以这一档自己铺亮底，数取竞品那张图四周那圈浅薄荷（在它截图上多点采样 = `#d1e4e4`）。
-     窗口态仍然透明 —— 那才是「就是个手机样子」靠的东西。 */
-  background: #d1e4e4;
-}
-
+   原来照 AndroMeld 那个样子：一块明亮的底、手机在一格、右侧那条常驻在另一格。
+   ⚠️ **2026-10-17 这两样按用户点名删掉**（「投屏的时候窄屏显示上边白边和右侧按钮栏删掉」，追问后定
+   = 四周那圈亮底 + 给长条留的那一格）：① 不再铺 `#d1e4e4` 亮底；② `.mirror-main` 两格改**一格**，
+   长条浮在画面上（见下面 `.mirror-rail` 那条）。
+   ⚠️ **删亮底的后果（当时就写在这，别当成 bug 报回来）**：这扇窗口本体透明，而 macOS 全屏那一屏
+   背后**不是桌面** ⇒ 画面四周那一圈现在是**黑**的。10-10 那次正是因为"背景是黑的"才铺的亮底
+   （「背景不要黑色要亮」），这一轮他点名要撤 —— 以本轮为准。
+   ⚠️ **按钮那一套一概没动**（那颗键 + 下拉、纵向一列的白胶囊、`--column` 那套实色）——
+   他这轮明确「全屏时候的按钮展示方式先不变」，改的只是它**摆在哪**。 */
 .mirror-window.is-fullscreen .mirror-main {
-  /* **两格**：画面一格（1fr）+ 长条一格（它自己的 86px）。
-     之前让两者同格叠放（画面铺满整屏、长条浮在画面右上），代价是横屏时那块黑框一直顶到窗口右沿，
-     按钮就压在画面上（用户 10-11「不要覆盖掉右侧操作按钮」）⇒ 现在长条占一格，画面永远不进那一截。
-     代价要说清：画面因此居中在「整屏减掉长条那一格」的区域里，中线比屏幕正中左移半条（43px）。 */
+  /* **一格**：画面可以用满整屏宽，长条浮在它上面（原来是「画面一格 + 长条一格」两格，
+     代价是画面中线比屏幕正中左移半条 = 43px，现在这个偏移没了）。 */
   display: grid;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr) auto;
-  /* 顶天立地会贴住屏幕上下沿，留一点呼吸。这一截同时是画面与长条之间的间隔（`--fs-pad`，一个数）。 */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  /* 顶天立地会贴住屏幕上下沿，留一点呼吸。也是浮着那条长条的落点（下面 `.mirror-rail` 用它）。 */
   --fs-pad: 12px;
   padding: var(--fs-pad);
   /* 让 `100cq*` 可用：黑框的尺寸要按**这一格真正能用多大**来算（见下面 `.mirror-frame`）。
@@ -2237,8 +2212,9 @@ onBeforeUnmount(() => {
      横屏落到按宽铺满，两种都让盒子**正好等于视频比例** ⇒ 画布铺满那一格，不留黑边。
      比例用视频自己的（`--screen-ratio` / 数值那份 `--screen-ratio-n`，都由 `syncCanvasBox` 量到真实尺寸
      那一拍喂进来）。`100cq*` 量的是这一格的可用尺寸（已减 `padding`，但**没减**右边那格），
-     所以长条那一格 `--rail-w` 与一格呼吸位 `--fs-pad` 要自己扣掉。 */
-  width: min(calc(100cqw - var(--rail-w) - var(--fs-pad)), calc(100cqh * var(--screen-ratio-n)));
+     所以原来要扣掉的长条那一格 `--rail-w` **不再扣**（2026-10-17 长条改浮在画面上）—— `100cqw` 量的就是
+     这一格的内容盒（已减掉四周 `padding`），一个像素都不用再扣。 */
+  width: min(100cqw, calc(100cqh * var(--screen-ratio-n)));
   aspect-ratio: var(--screen-ratio);
   height: auto;
   /* ⚠️ 这一档黑框**不再用 `border`**：`aspect-ratio` 管的是**含边框那个盒**（全局 `box-sizing: border-box`），
@@ -2251,9 +2227,18 @@ onBeforeUnmount(() => {
   box-shadow: 0 0 0 var(--bezel) #0b0b0d;
 }
 
+/* 长条：**浮在画面右上**（2026-10-17 用户点名删掉"给长条留的那一格"）。
+   原来是 `grid-area: 1 / 2` 占一栏（86px），画面永远不进那一截；现在它与窗口态一样是"悬浮"的一种，
+   只是面板本身仍是那一列白胶囊、下拉照旧往左展开（`--column`）—— 按钮展示方式没动，只改摆哪。
+   `.mirror-main` 有 `container-type: size`（= layout 含住）⇒ 它本身就是这条的定位包含块，
+   `top/right` 用同一格呼吸位 `--fs-pad`，正好与画面那块矩形的上沿对齐。
+   ⚠️ `z-index: 3` 是必须的：`.mirror-screen` 是定位元素（画面那一层），静态兄弟会被它整个盖住
+   —— DOM 查出来 `opacity:1`、矩形也对，屏幕上却什么都没有（10-11 截图实锤过）。 */
 .mirror-window.is-fullscreen .mirror-rail {
-  grid-area: 1 / 2;
-  align-self: start;
+  position: absolute;
+  top: var(--fs-pad);
+  right: var(--fs-pad);
+  z-index: 3;
 }
 
 /* 满屏里没用的两样一起撤：拖窗条（那一屏没人会去拖它，留着只压在画面顶上），
@@ -2372,7 +2357,8 @@ onBeforeUnmount(() => {
 
 /* 满屏那档：那条只有 86 宽、纵向一列 ⇒ **不显文字**，只留箭头（箭头同时放大回 16，
    与那一档 44×44 的按键成比例）。窗口态的「更多 ▾」见上面浮动态那一组。 */
-.mirror-window.is-fullscreen .mirror-rail__key-label {
+.mirror-window.is-fullscreen .mirror-rail__key-label,
+.mirror-window.is-fullscreen .mirror-rail__key-grip {
   display: none;
 }
 
