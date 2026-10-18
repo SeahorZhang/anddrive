@@ -429,7 +429,7 @@ describe('MIRROR_TITLEBAR.floatDragHeight（浮动态顶边那条：拖窗 + 显
  * 三颗彩虹键的落点。窗口态那套（钉在标题栏里）现在**只剩算式** —— 判据 `mirrorRailFloats` 恒真
  * ⇒ 实际永远走"浮动态"那条：三颗落在**画面左上角**（用户 2026-10-14 第二条「mac 的 3 个按键放进投屏中」）。
  *
- * ⚠️ 判据跟着 `MIRROR_SCREEN_RADIUS` 一起换了两次口径（2026-10-16 半径 40 → 12；2026-10-17 20 → 28）：
+ * ⚠️ 判据跟着 `MIRROR_SCREEN_RADIUS` 换了三次口径（40 → 12 → 28 → **12**，2026-10-18 用户要「跟应用的圆角一样」）：
  * 旧判据是"整组落在圆弧**内侧**"（40 的圆装得下直径 14 的三颗）；12 的圆根本装不下 ——
  * 改成"避开圆角切掉的那块"。那块只在 `x < r 且 y < r` 的方角里存在，于是当时顺手用了条捷径
  * 「落点的 x 或 y 有一个 ≥ 半径 ⇒ 整组在区外」。⚠️ **2026-10-17 半径到 28、落点又左移到 `x = 20`
@@ -473,16 +473,23 @@ describe('mirrorTrafficLightPosition（三颗的落点）', () => {
     }
   })
 
-  /** 余量那条：上面守的是"没被啃掉"，这条守的是"离被啃掉还有多远"。 */
-  it('落点离圆弧还有余量 —— 半径再涨就得回头重算这个落点', () => {
+  /**
+   * 落点与半径的关系（2026-10-18 半径 28 → 12 之后换了口径）。
+   * 半径 28 那阵子 `x = 20 < r`，"横或纵 ≥ 半径"那条**捷径**不成立，只能量"离弧心还有多远"；
+   * 半径回到 12 之后 `(20, 16)` 两个数都 ≥ 12 ⇒ 整组落在**方角之外**，捷径判据重新成立，
+   * 圆角无论怎么抖动都啃不到灯。⚠️ 哪天半径再涨过 `min(x, y)` 这条会红 ——
+   * 那时必须回到上面 `inCutCorner` 那条按定义算的判据，别把它当"测试写错了"改掉。
+   */
+  it('落点的横与纵都 ≥ 半径 ⇒ 整组在圆角那个方角之外', () => {
     const floating = mirrorTrafficLightPosition(true)
-    // ⚠️ 2026-10-17：半径 28 + 落点 `(20, 16)` ⇒ `x = 20 < r`，**"横或纵 ≥ 半径"那条捷径已经失效**
-    // （它只是充分条件）。真正在守的是上面那条按定义算的 `inCutCorner`，这里再钉一条**余量**：
-    // 整组离弧心最近的那个角（左上角）到弧心还有多远 —— 余量被吃光就是"圆角开始啃那颗灯"。
-    // 现值：28 − hypot(20 − 28, 16 − 28) = 28 − hypot(8, 12) ≈ 28 − 14.42 ≈ 13.6
-    // （第十一条把三颗往上挪 5px ⇒ 离弧心更远，这条是变安全的方向）。
-    const clearance = r - Math.hypot(floating.x - arcCenter.x, floating.y - arcCenter.y)
-    expect(clearance).toBeGreaterThan(5)
+    expect(Math.min(floating.x, floating.y)).toBeGreaterThanOrEqual(r)
+    // 同一件事用定义再算一遍（这条与上面那条互为对照，改半径时不会只红一条）。
+    for (const point of [
+      { x: floating.x, y: floating.y },
+      { x: floating.x + MIRROR_TRAFFIC_LIGHT_SIZE, y: floating.y + MIRROR_TRAFFIC_LIGHT_SIZE },
+    ]) {
+      expect(inCutCorner(point)).toBe(false)
+    }
   })
 
   it('两档的落点不一样（翻转形态必须重设一次位置）', () => {
