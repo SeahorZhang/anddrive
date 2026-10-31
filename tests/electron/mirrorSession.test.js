@@ -111,12 +111,8 @@ const env = vi.hoisted(() => {
     teardownHooks,
     /** `scrcpyServerPath` 收到过的 config 参数（选哪份 server 产物就靠它）。 */
     serverPathArgs: [],
-    /** keepAwake 对设备设置的读写轨迹，与「设备当前值」。 */
-    settingReads: [],
+    /** 设备侧设置写入轨迹（Mac 键盘抢/还用户输入法那格）。 */
     settingWrites: [],
-    stayOn: {},
-    /** 关会话时回过桌面的设备（`goHome` 的调用序列号）。 */
-    homeCalls: [],
     /** 设备 secure 设置（Mac 键盘要抢要还的那一格）与设备 shell 调用轨迹。 */
     secure: { default_input_method: 'com.sohu.inputmethod.sogou.xiaomi/.SogouIME' },
     shellCalls: [],
@@ -170,27 +166,8 @@ vi.mock('../../electron/adb.js', () => ({
     String(serial ?? '').includes('unknown') ? null : 440,
   // 设备展示名（标题栏那行「app - 设备名」用）：serial 带 `dev-xxx` 时回一个固定名，其余读不到。
   deviceDisplayName: async (serial) => (String(serial ?? '').includes('named') ? 'Mi 10' : null),
-  // 设备 API 级别：serial 里带 `sdk<数字>` 的按那个数字回，其余模拟读不到（null）。
-  getDeviceSdk: async (serial) => {
-    const match = /sdk(\d+)/.exec(String(serial ?? ''))
-    return match ? Number(match[1]) : null
-  },
-  // 「插电不休眠」这个设备设置：keepAwake 开之前读原值、最后一个会话关掉时写回。
-  getGlobalNumberSetting: async (_serial, key) => {
-    env.settingReads.push(key)
-    return env.stayOn[key] ?? 0
-  },
-  setGlobalNumberSetting: async (_serial, key, value) => {
-    env.settingWrites.push([key, value])
-    env.stayOn[key] = value
-    return true
-  },
   getPowerState: async () => ({ wakefulness: 'Awake', screen: 'ON' }),
   wakeDevice: async () => true,
-  goHome: async (serial) => {
-    env.homeCalls.push(serial)
-    return true
-  },
   onDeviceTeardown: (hook) => {
     env.teardownHooks.push(hook)
     return () => {
@@ -241,11 +218,6 @@ const {
   MIRROR_TITLEBAR,
 } = await import('../../electron/mirror/options.js')
 const { MAC_KEYBOARD_IME } = await import('../../electron/mirror/macKeyboard.js')
-
-/** `keepAwake` 是在会话返回后异步落地的（置位不能拖慢开窗口），测试里把微任务跑干净。 */
-const flush = async () => {
-  for (let i = 0; i < 8; i += 1) await Promise.resolve()
-}
 
 /** 页面拉启动参数：`mirror:initGet` 按 sender 找到它所属的那个会话窗口。 */
 const initFrom = (win) => env.handlers.get(CHANNELS.mirrorInitGet)({ sender: win.webContents })
@@ -317,9 +289,10 @@ describe('mirror session 启动参数', () => {
   })
 })
 
-// Android 13（API 33）及以下的设备不建虚拟显示：点应用 = 在手机屏幕上打开它 + 镜像这块屏。
-// 分流必须在主进程定一次（渲染层只认 `deviceMirror` 与 `packageName` 两个字段）。
-describe('Android 13 及以下点应用 = 采主屏', () => {
+// 采主屏、不建虚拟显示只有一档：**包名为空 = 整机镜像**。分流在主进程定一次
+// （渲染层只认 `deviceMirror` 与 `packageName` 两个字段），**不看 Android 版本**
+// （2026-10-18 删掉「API ≤33 点应用也改采主屏」那条分流）。
+describe('采主屏只看包名，不看 Android 版本', () => {
   const open = async (serial, packageName = 'com.example.app') => {
     await startMirrorSession({
       serial,
@@ -330,57 +303,36 @@ describe('Android 13 及以下点应用 = 采主屏', () => {
     return initFrom(env.windows.at(-1))
   }
 
-  it('API 33：deviceMirror 为真，但包名与标签照原样带着（渲染层据此把 app 开到主屏）', async () => {
-    const init = await open('dev-sdk33')
-    expect(init.deviceMirror).toBe(true)
+  it('带包名一律建虚拟显示：没有「低版本改走主屏」那回事', async () => {
+    const init = await open('dev-app')
+    expect(init.deviceMirror).toBe(false)
     expect(init.packageName).toBe('com.example.app')
     expect(init.label).toBe('示例')
-  })
-
-  it('API 33 走官方那份 server：补丁产物的效果只在建显示上', async () => {
-    await open('dev-sdk33-official')
-    expect(env.serverPathArgs.at(-1)).toEqual({ largeScreenDisplay: false })
-  })
-
-  it('API 34 仍然建虚拟显示（33 是上限，不是「有版本就走主屏」）', async () => {
-    const init = await open('dev-sdk34')
-    expect(init.deviceMirror).toBe(false)
+    // 建显示那档按用户的档位挑产物，不做「低版本只用原生那份」的降级。
     expect(env.serverPathArgs.at(-1)).toBeUndefined()
   })
 
-  it('读不到版本时维持建虚拟显示：形态不靠猜', async () => {
-    expect((await open('dev-sdk-unknown')).deviceMirror).toBe(false)
-  })
-
-  it('空包名不管什么版本都是整机镜像，label 仍退「手机镜像」', async () => {
-    const init = await open('dev-sdk33', '')
+  it('空包名 = 整机镜像：采主屏、走官方那份 server，label 退「手机镜像」', async () => {
+    const init = await open('dev-phone', '')
     expect(init.deviceMirror).toBe(true)
     expect(init.label).toBe('手机镜像')
+    expect(env.serverPathArgs.at(-1)).toEqual({ largeScreenDisplay: false })
   })
 })
 
-// 用户 2026-10-11 点单：「安卓 14 往上加一个桌面模式（= 点应用建虚拟屏那套）；
-// 如果是直接手机镜像，则在悬浮栏加一个桌面模式打开按钮」。
-// 于是入口只有一处：**采主屏的会话（整机镜像）+ Android 14+** 才在悬浮栏出那颗按钮，
-// 点了把手机主屏上正在用的应用抽到一块新的虚拟屏窗口里（与首页点应用同一条路）。
+// 用户 2026-10-11 点单：「如果是直接手机镜像，则在悬浮栏加一个桌面模式打开按钮」。
+// 于是入口只有一处：**采主屏的会话（整机镜像）**在悬浮栏出那颗按钮，点了把手机主屏上
+// 正在用的应用抽到一块新的虚拟屏窗口里（与首页点应用同一条路）。2026-10-18 起不再要求 14+。
 describe('桌面模式入口（mirror:desktopMode）', () => {
   const openDesktopMode = (win) => env.handlers.get(CHANNELS.mirrorDesktopMode)({ sender: win.webContents })
 
-  /** 这颗按钮出不出的判据在主进程定一次（渲染层不自己判版本），所以断言落在 pendingInit 上。 */
-  it('只有整机镜像 + Android 14 才出这颗按钮', async () => {
-    await startMirrorSession({ serial: 'dev-dm-sdk34', packageName: '' })
+  /** 这颗按钮出不出的判据在主进程定一次（渲染层不自己判形态），所以断言落在 pendingInit 上。 */
+  it('只有整机镜像才出这颗按钮', async () => {
+    await startMirrorSession({ serial: 'dev-dm-phone', packageName: '' })
     expect(initFrom(env.windows.at(-1)).desktopModeAvailable).toBe(true)
 
     // 单应用那条路本身就是桌面模式（虚拟显示），不需要这个入口。
-    await startMirrorSession({ serial: 'dev-dm-app-sdk34', packageName: 'com.example.app' })
-    expect(initFrom(env.windows.at(-1)).desktopModeAvailable).toBe(false)
-
-    // Android 13 及以下建出来的显示拿不到焦点（`supportsDesktopMode` 的门槛）。
-    await startMirrorSession({ serial: 'dev-dm-sdk33', packageName: '' })
-    expect(initFrom(env.windows.at(-1)).desktopModeAvailable).toBe(false)
-
-    // 版本读不到 = 先不给入口（与 `mirrorsMainDisplay` 读不到时「照旧建显示」正好相反）。
-    await startMirrorSession({ serial: 'dev-dm-unknown', packageName: '' })
+    await startMirrorSession({ serial: 'dev-dm-app', packageName: 'com.example.app' })
     expect(initFrom(env.windows.at(-1)).desktopModeAvailable).toBe(false)
   })
 
@@ -446,64 +398,10 @@ describe('桌面模式入口（mirror:desktopMode）', () => {
   })
 })
 
-// 低版本没有 HyperOS 那扇 `Hangup` 门（灭屏仍合成），而这一档镜像的就是手机那块屏 ——
-// 面板灭了就没帧可采。所以开会话时把「插电不休眠」打开，关会话时还原成**它原来的值**。
-describe('Android 13 及以下开会话时 keepAwake', () => {
-  const KEY = 'stay_on_while_plugged_in'
-
-  it('API 33：写 7，用户自己开着的原值（1）在关会话时还回去', async () => {
-    env.settingReads.length = 0
-    env.settingWrites.length = 0
-    env.stayOn[KEY] = 1
-    const started = await startMirrorSession({ serial: 'dev-sdk33-awake', packageName: 'com.example.app' })
-    await flush()
-    expect(env.settingReads).toEqual([KEY])
-    expect(env.settingWrites).toEqual([[KEY, 7]])
-
-    await stopMirrorSession(started.id)
-    expect(env.settingWrites).toEqual([
-      [KEY, 7],
-      [KEY, 1],
-    ])
-  })
-
-  it('API 34 不碰这个设置（那一档灭屏仍合成，不该占用用户的电源偏好）', async () => {
-    env.settingReads.length = 0
-    env.settingWrites.length = 0
-    const started = await startMirrorSession({ serial: 'dev-sdk34-awake', packageName: 'com.example.app' })
-    await flush()
-    expect(env.settingReads).toEqual([])
-    expect(env.settingWrites).toEqual([])
-    await stopMirrorSession(started.id)
-    expect(env.settingWrites).toEqual([])
-  })
-
-  /** 读不到版本 = 不知道版本，那就别动用户设备上的东西。 */
-  it('版本读不到时也不碰', async () => {
-    env.settingReads.length = 0
-    env.settingWrites.length = 0
-    const started = await startMirrorSession({ serial: 'dev-sdk-unknown-awake', packageName: 'com.example.app' })
-    await flush()
-    expect(env.settingWrites).toEqual([])
-    await stopMirrorSession(started.id)
-  })
-
-  it('空包名的整机镜像在 API 33 上同样开（采的都是那块屏）', async () => {
-    env.settingWrites.length = 0
-    env.stayOn[KEY] = 0
-    const started = await startMirrorSession({ serial: 'dev-phone-sdk33', packageName: '' })
-    await flush()
-    expect(env.settingWrites).toEqual([[KEY, 7]])
-    await stopMirrorSession(started.id)
-    expect(env.settingWrites.at(-1)).toEqual([KEY, 0])
-  })
-})
-
 // scrcpy server 意外退出 / 设备断开时，渲染层报一条 `mirror:state` 的 `exit`。
-// ⚠️ 这条路径**不能只删会话记录** —— 设备的 `stay_on_while_plugged_in`、`synergy_mode` 与 Mac 键盘的归属
-// 都是挂在会话记录上的还原函数，记录一丢就再也还不回去（真机看到 `stay_on_while_plugged_in` 停在 7）。
+// ⚠️ 这条路径**不能只删会话记录**：设备侧的 `synergy_mode` 登记与 Mac 键盘的归属都挂在
+// 会话记录的还原函数上，记录一丢就再也还不回去（2026-10-11 真机就观察到过）。
 describe('server 意外退出（mirror:state exit）', () => {
-  const KEY = 'stay_on_while_plugged_in'
   /** 收摊链上全是 async，微任务多跑几轮再断言。 */
   const settle = async () => {
     for (let i = 0; i < 40; i += 1) await Promise.resolve()
@@ -514,84 +412,28 @@ describe('server 意外退出（mirror:state exit）', () => {
       { id, kind: 'exit', message: 'server 挂了' },
     )
 
-  it('走完整收摊：设备侧的「插电不休眠」还回原值，窗口也关掉', async () => {
-    env.settingWrites.length = 0
-    env.stayOn[KEY] = 0
-    const started = await startMirrorSession({ serial: 'dev-exit-sdk33', packageName: 'com.example.app' })
-    await flush()
-    expect(env.settingWrites).toEqual([[KEY, 7]])
+  it('走完整收摊：窗口关掉，之后再停一次拿不到记录（幂等）', async () => {
+    const started = await startMirrorSession({ serial: 'dev-exit', packageName: 'com.example.app' })
     const win = env.windows.at(-1)
     const closeSpy = vi.spyOn(win, 'close')
 
     exitFrom(win, started.id)
     await settle()
-    expect(env.settingWrites).toEqual([
-      [KEY, 7],
-      [KEY, 0],
-    ])
     expect(closeSpy).toHaveBeenCalled()
+    expect(await stopMirrorSession(started.id)).toBe(false)
   })
 
-  /** 断开设备那条路也会调 `stopMirrorSession`；两条路撞上时只该还原一次，后到的那个拿不到记录、空转。 */
-  it('与设备清理撞上时只还原一次', async () => {
-    env.settingWrites.length = 0
-    env.stayOn[KEY] = 1
-    const serial = 'dev-exit-race-sdk33'
+  /** 断开设备那条路也会调 `stopMirrorSession`；两条路撞上时只该收一次摊。 */
+  it('与设备清理撞上时只关一次窗', async () => {
+    const serial = 'dev-exit-race'
     const started = await startMirrorSession({ serial, packageName: 'com.example.app' })
-    await flush()
     const win = env.windows.at(-1)
+    const closeSpy = vi.spyOn(win, 'close')
 
     exitFrom(win, started.id)
     await Promise.all(env.teardownHooks.map((hook) => hook(serial)))
     await settle()
-    expect(env.settingWrites.filter(([, value]) => value === 1)).toEqual([[KEY, 1]])
-  })
-})
-
-// 关掉镜像窗口时把手机放回桌面：只有「app 是我们 startApp 到主屏上」那一档才该动手机。
-describe('关会话回桌面（goHome）', () => {
-  it('Android 13 及以下点应用：关会话时回一次桌面', async () => {
-    env.homeCalls.length = 0
-    const started = await startMirrorSession({
-      serial: 'dev-home-sdk33',
-      packageName: 'com.example.app',
-    })
-    await stopMirrorSession(started.id)
-    expect(env.homeCalls).toEqual(['dev-home-sdk33'])
-  })
-
-  it('Android 14+（app 在我们那块虚拟显示上）不动手机', async () => {
-    env.homeCalls.length = 0
-    const started = await startMirrorSession({
-      serial: 'dev-home-sdk34',
-      packageName: 'com.example.app',
-    })
-    await stopMirrorSession(started.id)
-    expect(env.homeCalls).toEqual([])
-  })
-
-  /** 整机镜像没有「我们打开的 app」—— 手机上停着什么是他自己操作的，别替他回桌面。 */
-  it('整机镜像（空包名）不动手机', async () => {
-    env.homeCalls.length = 0
-    const started = await startMirrorSession({ serial: 'dev-home-sdk33-phone', packageName: '' })
-    await stopMirrorSession(started.id)
-    expect(env.homeCalls).toEqual([])
-  })
-
-  /** 复用旧会话（再点一次同一个 app）只唤前台，不新建登记 ⇒ 关一次只会回一次桌面。 */
-  it('复用旧会话时不会重复回桌面', async () => {
-    env.homeCalls.length = 0
-    const started = await startMirrorSession({
-      serial: 'dev-home-twice-sdk33',
-      packageName: 'com.example.app',
-    })
-    const again = await startMirrorSession({
-      serial: 'dev-home-twice-sdk33',
-      packageName: 'com.example.app',
-    })
-    expect(again.reused).toBe(true)
-    await stopMirrorSession(started.id)
-    expect(env.homeCalls).toEqual(['dev-home-twice-sdk33'])
+    expect(closeSpy).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -705,21 +547,12 @@ describe('镜像窗口的形状：采主屏照设备比例、独立虚拟屏点�
     expect(initFrom(win).screenDpi).toBe(440)
   })
 
-  /** 采主屏那档（整机镜像 / 13 及以下点应用）照设备比例开竖窗：窗口与手机那块屏一一对应。 */
+  /** 采主屏那档（整机镜像）照设备比例开竖窗：窗口与手机那块屏一一对应。 */
   it('整机镜像：照设备画面比例 fit 可用区那一档（竖窗 377x820）', async () => {
     await startMirrorSession({ serial: 'dev-shape-device', packageName: '' })
     const win = env.windows.at(-1)
     // mock 可用区 1440x900 减 80 系统余量 → 可用 1360x820；1200x2608 由高定：820 → 宽 377。
     // ⚠️ 2026-10-16 起内缩恒 0（画面 = 窗口）⇒ 这里就是**画面**尺寸，不再有"把黑框与长条加回来"。
-    expect({ width: win.options.width, height: win.options.height }).toEqual({
-      width: 377,
-      height: 820,
-    })
-  })
-
-  it('13 及以下点应用（采主屏）同样照设备比例', async () => {
-    await startMirrorSession({ serial: 'dev-shape-sdk33', packageName: 'com.example.app' })
-    const win = env.windows.at(-1)
     expect({ width: win.options.width, height: win.options.height }).toEqual({
       width: 377,
       height: 820,
@@ -745,7 +578,7 @@ describe('镜像窗口的形状：采主屏照设备比例、独立虚拟屏点�
 })
 
 // 拖拽锁不锁**按那一档分流**（用户 2026-10-11 两条点单）：
-// - 采主屏那档（整机镜像 / 13 及以下点应用）：「不可以随意更改，只能按手机比例拖拽宽度和高度」⇒ 锁。
+// - 采主屏那档（整机镜像）：「不可以随意更改，只能按手机比例拖拽宽度和高度」⇒ 锁。
 // - 桌面模式那档（点应用建的 flex 显示）：「宽度高度可以自定义拖拽」⇒ 不锁，画面区一变走
 //   `resizeDisplay`，设备重排出那个形状。
 describe('镜像窗口的拖拽比例：采主屏锁、桌面模式放开', () => {
@@ -756,13 +589,8 @@ describe('镜像窗口的拖拽比例：采主屏锁、桌面模式放开', () =
     expect(env.windows.at(-1).aspectCalls).toEqual([[1200 / 2608, mirrorContentExtraSize()]])
   })
 
-  it('13 及以下点应用也采主屏 ⇒ 一样锁', async () => {
-    await startMirrorSession({ serial: 'dev-ratio-sdk33', packageName: 'com.example.app' })
-    expect(env.windows.at(-1).aspectCalls).toEqual([[1200 / 2608, mirrorContentExtraSize()]])
-  })
-
-  it('桌面模式那档（14+ 点应用建虚拟显示）**不锁**，宽高随意拖', async () => {
-    await startMirrorSession({ serial: 'dev-ratio-sdk34', packageName: 'com.example.app' })
+  it('点应用建虚拟显示那档**不锁**，宽高随意拖', async () => {
+    await startMirrorSession({ serial: 'dev-ratio-app', packageName: 'com.example.app' })
     expect(env.windows.at(-1).aspectCalls).toEqual([])
   })
 

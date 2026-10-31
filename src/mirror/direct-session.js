@@ -228,7 +228,7 @@ export async function startSession(
   // 拉起目标应用走 scrcpy 的控制消息，服务端把它开到**本次采集的那块显示**上
   // （`Controller.getStartAppDisplayId()`：有 `--new-display` 时等那块虚拟显示的 id，
   // 否则用 `display_id` 的缺省值 0 = 手机主屏）。所以「整机镜像」没有包名可发，
-  // 而 Android 13 及以下那档采主屏的会话照发 —— 它就是「在手机屏幕上打开这个 app」。
+  // 采主屏那档（整机镜像）没有包名可发，所以这一句只在建显示那档走到。
   if (info.packageName) {
     await controller?.startApp(info.packageName).catch(() => {});
   }
@@ -243,7 +243,7 @@ export async function startSession(
 
   // 设备睡了没有：睡下（`Asleep`/`Dozing`）时页面要亮「已休眠 + 继续使用」。
   // **这一条不分会话形态**：虚拟显示那档设备睡了同样停帧，而它只是报告 + 等用户点，
-  // 不动设备任何设置（防睡是主进程按版本开的，见 `electron/mirror/keepAwake.js`）。
+  // 不动设备任何设置。
   current.sleepWatch = createSleepWatcher({
     read: () => ipcInvoke(CHANNELS.mirrorPowerState, info.serial),
     onChange: (asleep, state) => onSleepChange?.(asleep, state),
@@ -514,7 +514,7 @@ export async function wakeScreen() {
 /**
  * 长条那颗「桌面模式」：把手机主屏上**正在用的应用**抽到一块独立虚拟屏窗口里
  * （与首页点应用同一条路，包名由主进程现问设备）。
- * 只有整机镜像 + Android 14+ 才出这颗按钮（判据在主进程，见 `pendingInit.desktopModeAvailable`）。
+ * 只有整机镜像才出这颗按钮（判据在主进程，见 `pendingInit.desktopModeAvailable`）。
  * @returns {Promise<{ id: string, label?: string, packageName?: string, reused?: boolean }>}
  */
 export async function openDesktopMode() {

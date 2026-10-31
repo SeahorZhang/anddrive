@@ -30,51 +30,7 @@ const {
   MIRROR_TRAFFIC_LIGHT_SIZE,
   MIRROR_VIRTUAL_WINDOW_WIDTH,
   MIRROR_VIRTUAL_WINDOW_HEIGHT,
-  mirrorsMainDisplay,
-  supportsDesktopMode,
 } = await import('../../electron/mirror/options.js')
-
-describe('mirrorsMainDisplay（Android 13 及以下点应用不建虚拟显示）', () => {
-  it('API 33 是上限：33 走主屏，34 起仍然建虚拟显示', () => {
-    expect(mirrorsMainDisplay(33)).toBe(true)
-    expect(mirrorsMainDisplay(34)).toBe(false)
-  })
-
-  it('更老的版本一样走主屏', () => {
-    expect(mirrorsMainDisplay(29)).toBe(true)
-  })
-
-  /** 读不到版本 ≠ 老设备：形态不靠猜，读不到就维持原来的虚拟显示那条路。 */
-  it('版本读不到（null/undefined/非数字）时不走主屏', () => {
-    expect(mirrorsMainDisplay(null)).toBe(false)
-    expect(mirrorsMainDisplay(undefined)).toBe(false)
-    expect(mirrorsMainDisplay(NaN)).toBe(false)
-    expect(mirrorsMainDisplay('33')).toBe(false)
-    expect(mirrorsMainDisplay(0)).toBe(false)
-  })
-})
-
-describe('supportsDesktopMode（整机镜像里那颗「桌面模式」按钮）', () => {
-  it('Android 14（API 34）起可用：33 及以下那块虚拟显示拿不到焦点', () => {
-    expect(supportsDesktopMode(34)).toBe(true)
-    expect(supportsDesktopMode(36)).toBe(true)
-    expect(supportsDesktopMode(33)).toBe(false)
-    expect(supportsDesktopMode(29)).toBe(false)
-  })
-
-  /**
-   * ⚠️ 这里与 `mirrorsMainDisplay` **反过来**：那边读不到版本 = 「照旧建虚拟显示」（老行为），
-   * 这边读不到版本 = 「先不给入口」。多一颗按钮的代价是让 13 及以下的用户点开一块操作不了的显示，
-   * 而用户 2026-10-11 的原话就是「安卓 14 往上」。
-   */
-  it('版本读不到（null/undefined/非数字）时不给这个入口', () => {
-    expect(supportsDesktopMode(null)).toBe(false)
-    expect(supportsDesktopMode(undefined)).toBe(false)
-    expect(supportsDesktopMode(NaN)).toBe(false)
-    expect(supportsDesktopMode('34')).toBe(false)
-    expect(supportsDesktopMode(0)).toBe(false)
-  })
-})
 
 describe('parseBitRate', () => {
   it('converts decimal suffixes to bits per second', () => {

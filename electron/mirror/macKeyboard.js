@@ -204,7 +204,7 @@ export function createMacKeyboard(deps) {
       return reconcile();
     }
     const current = await readIme();
-    // 读不到当前值 = 没法原样还回去，那就不开（同 `keepAwake` 那条口径）。
+    // 读不到当前值 = 没法原样还回去，那就不开。
     if (current === null) {
       emit("unavailable");
       return state;

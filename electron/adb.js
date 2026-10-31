@@ -1464,16 +1464,6 @@ function assertSerial(serial) {
 }
 
 /**
- * 设置键与取值是拼进设备 shell 命令的，先卡住字符集。
- * @param {unknown} value @param {string} label
- */
-function assertSettingToken(value, label) {
-  const text = String(value ?? "").trim();
-  if (!/^[A-Za-z0-9_.:+-]{1,64}$/.test(text)) throw new Error(`${label}无效`);
-  return text;
-}
-
-/**
  * 读取应用的 APK 路径，split APK 会返回多个。
  * @param {string} serial @param {string} packageName
  * @returns {Promise<string[]>}
@@ -1652,20 +1642,6 @@ export async function isMiuiDevice(serial) {
 }
 
 /**
- * 设备 Android 的 API 级别（`ro.build.version.sdk`）。读不到返回 null（= 未知），不猜。
- * 镜像链路用它决定「点应用是建虚拟显示还是直接在手机屏幕上打开」，见 `mirror/options.js` 的 `mirrorsMainDisplay`。
- * @param {string} serial
- * @returns {Promise<number | null>}
- */
-export async function getDeviceSdk(serial) {
-  assertSerial(serial);
-  await ensureServer();
-  const { code, stdout } = await adbExecSafe(["-s", serial, "shell", "getprop", "ro.build.version.sdk"]);
-  const sdk = Number.parseInt(code === 0 ? stdout.trim() : "", 10);
-  return Number.isFinite(sdk) ? sdk : null;
-}
-
-/**
  * 写一个 Settings.Secure 键。adb shell 自带 WRITE_SECURE_SETTINGS，非 root 也能写；
  * 失败不抛（调用方只把它当作一次尽力而为的设备侧设置）。
  * @param {string} serial @param {string} key @param {string | number} value
@@ -1702,55 +1678,6 @@ export async function runDeviceShell(serial, command) {
   await ensureServer();
   const { code, stdout } = await adbExecSafe(["-s", serial, "shell", command]);
   return { ok: code === 0, stdout };
-}
-
-/**
- * `settings get global <key>` 的输出 → 数字（纯函数，便于单测）。
- * 两条必须分得开：**没设过**（设备回字面量 `null`）= 该键的默认值 0（这条不是猜，AOSP 默认就是 0），
- * 而**命令失败** = 读不到（null）—— 后者被读成 0 的话，还原时会把用户自己开的设置抹掉。
- * @param {string} stdout @param {number} code
- * @returns {number | null}
- */
-export function parseGlobalNumberSetting(stdout, code) {
-  if (code !== 0) return null;
-  const text = String(stdout ?? "").trim();
-  if (text === "null") return 0;
-  const value = Number.parseInt(text, 10);
-  return Number.isFinite(value) ? value : null;
-}
-
-/**
- * 读 `Settings.Global` 的一个数字键。
- * 「插电时保持唤醒」（`stay_on_while_plugged_in`）用它读原值，关镜像时好原样写回。
- * @param {string} serial @param {string} key
- * @returns {Promise<number | null>} null = 读不到，调用方据此决定不动设备设置
- */
-export async function getGlobalNumberSetting(serial, key) {
-  assertSerial(serial);
-  const name = assertSettingToken(key, "设置键");
-  await ensureServer();
-  const { code, stdout } = await adbExecSafe(["-s", serial, "shell", "settings get global", name]);
-  return parseGlobalNumberSetting(stdout, code);
-}
-
-/**
- * 写 `Settings.Global` 的一个数字键。
- * 真机量过（Mi 10 / Android 13）：`stay_on_while_plugged_in=7` → `dumpsys power` 的 `mStayOn=true`，
- * 15s 息屏超时到点后 50s 仍 `mWakefulness=Awake`。**只在插电时成立**，而这台机
- * `dumpsys battery` 报的是 `AC powered: true / USB powered: false`，所以只写 USB 位
- * （`svc power stayon usb`）不生效，得 AC|USB|无线 三位一起写。
- * @param {string} serial @param {string} key @param {number} value
- * @returns {Promise<boolean>} 命令是否成功。失败**不抛**：调用方按「没写成」处理，
- *   不能把设备设置写到一半还等着别人去还原。
- */
-export async function setGlobalNumberSetting(serial, key, value) {
-  assertSerial(serial);
-  const name = assertSettingToken(key, "设置键");
-  const number = Number(value);
-  if (!Number.isInteger(number)) throw new Error("设置取值无效");
-  await ensureServer();
-  const { code } = await adbExecSafe(["-s", serial, "shell", "settings put global", name, String(number)]);
-  return code === 0;
 }
 
 /** `dumpsys power` 里那一行 → 状态名（纯函数）：`mWakefulness=Awake` → `'Awake'`，读不到 → null。 */
@@ -1798,31 +1725,6 @@ export async function getPowerState(serial) {
     "dumpsys power | grep -m1 -oE 'mWakefulness=[A-Za-z]+'; dumpsys SurfaceFlinger | grep -m1 -oE 'powerMode=[A-Za-z]+'",
   ]);
   return { wakefulness: parseWakefulness(stdout), screen: parsePanelPower(stdout) };
-}
-
-/**
- * 回到桌面（启动 launcher 的 HOME activity）。
- * **不用 `input keyevent KEYCODE_HOME`**：实测在 Mi 10 / MIUI 14 上按 HOME 键没起作用
- * （`mFocusedApp` 仍停在原应用，因为当时焦点在 `NotificationShade` 上），而这条走
- * `startActivity`，既有效也**不占 `INJECT_EVENTS`**（不受「USB 调试（安全设置）」那道闸影响）。
- * @param {string} serial
- */
-export async function goHome(serial) {
-  assertSerial(serial);
-  await ensureServer();
-  const { code, stdout, stderr } = await adbExecSafe([
-    "-s",
-    serial,
-    "shell",
-    "am start -a android.intent.action.MAIN -c android.intent.category.HOME",
-  ]);
-  const output = `${stdout}\n${stderr}`.trim();
-  // launcher 已在最前台时设备会回 `Warning: Activity not started, its current task has been brought to the front`
-  // —— 这就是我们想要的结果（已经在桌面了），不能当失败。
-  if (code !== 0 || /error:|exception|does not exist|role not found/i.test(output)) {
-    throw new Error(output || "回到桌面失败");
-  }
-  return true;
 }
 
 /**

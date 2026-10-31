@@ -53,8 +53,8 @@ const meta = shallowRef(null)
  */
 const fullscreen = ref(false)
 /**
- * 这一档有没有**我们自己建的那块 flex 显示**（桌面模式 / 首页点应用 = 真；整机镜像与 13 及以下
- * 点应用 = 假，那档采的是手机主屏）。只有它有形状可改 —— 尺寸归 `resizeDisplay` 说话。
+ * 这一档有没有**我们自己建的那块 flex 显示**（桌面模式 / 首页点应用 = 真；整机镜像 = 假，
+ * 那档采的是手机主屏）。只有它有形状可改 —— 尺寸归 `resizeDisplay` 说话。
  */
 const virtualDisplay = ref(false)
 /** 标题栏那行「app - 设备名」：式子在主进程（`session.windowTitle`），这里只照抄，两处不各写一遍。 */
@@ -541,8 +541,8 @@ const asleep = computed(() => FROZEN_STATES.has(powerState.value.wakefulness) &&
  * 不占 `INJECT_EVENTS`（不同于「继续使用」那条 `input keyevent 224`）。
  * 再点一次 = `Normal`，屏幕回到系统默认（会按设备自己的超时再睡）。
  *
- * ⚠️ 两档会话的行为不一样：**虚拟显示那档（14+）**关掉的是手机自己的屏，我们那块显示照出画面；
- * **采主屏那档（13 及以下）**关的就是被采集的那块屏 —— 关掉基本就没帧了
+ * ⚠️ 两档会话的行为不一样：**虚拟显示那档（点应用 / 桌面模式）**关掉的是手机自己的屏，我们那块显示照出画面；
+ * **采主屏那档（整机镜像）**关的就是被采集的那块屏 —— 关掉基本就没帧了
  * （MIUI/HyperOS 有 `synergy_mode` 兜着可能还合成，见 `electron/mirror/miProjection.js`）。
  *
  * ⚠️ **图标画的是"现在的状态"，不是"点下去会发生什么"**（用户 10-10 报：「明明是亮着屏幕，
@@ -1142,7 +1142,7 @@ async function reclaim() {
  * 窗口里 —— 与首页「点应用」同一条路（虚拟显示 + 把 task 搬过去，不重启应用），只是包名由主进程
  * 现问设备。已在播的应用会复用那个窗口（主进程 `findAppSession`），所以 `reused` 要单独给一句话。
  *
- * 该不该出这颗按钮由主进程判好随启动参数带来（`desktopModeAvailable` = 采主屏的会话 + Android 14+），
+ * 该不该出这颗按钮由主进程判好随启动参数带来（`desktopModeAvailable` = 采主屏的会话），
  * 页面**不自己判版本**：判据两处各写一遍就会漂（同 `deviceMirror` 那条规矩）。
  */
 const desktopModeAvailable = ref(false)
@@ -1324,7 +1324,7 @@ async function booted() {
     // 启动参数到手才知道那颗「桌面模式」该不该出（主进程判好了，见 `desktopModeAvailable`）。
     desktopModeAvailable.value = getSessionInfo()?.desktopModeAvailable === true
     // 这一档是不是**我们自己建的那块 flex 显示**（桌面模式 / 首页点应用）：只有它有形状可改，
-    // 采主屏那档（整机镜像、13 及以下点应用）形状归手机，全屏只能收着（见 `edgeToEdge`）。
+    // 采主屏那档（整机镜像）形状归手机，全屏只能收着（见 `edgeToEdge`）。
     virtualDisplay.value = getSessionInfo()?.deviceMirror === false
     windowTitle.value = getSessionInfo()?.windowTitle || ''
   }).catch((error) => {

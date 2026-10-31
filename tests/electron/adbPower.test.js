@@ -1,8 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-// 电源与桌面这几条 adb 命令的判据都落在「输出文本」上：设备**报错时退出码常常仍是 0**，
-// 而「已经在桌面/已经在最前台」是一句 Warning 却不是失败。两种都判错过一次的话，
-// 前者 = 「继续使用」按钮点了没反应，后者 = 每次关会话都往日志里塞一条假故障。
+// 电源这几条 adb 命令的判据都落在「输出文本」上：设备**报错时退出码常常仍是 0**，
+// 那句 Warning（已在最前台）却不代表失败。判错前者的代价 = 「继续使用」按钮点了没反应。
 
 const state = vi.hoisted(() => ({
   /** @type {string[][]} */
@@ -25,7 +24,7 @@ vi.mock('node:child_process', () => ({
   },
 }))
 
-const { goHome, wakeDevice, parseGlobalNumberSetting, parseWakefulness, parsePanelPower, getPowerState } =
+const { wakeDevice, parseWakefulness, parsePanelPower, getPowerState } =
   await import('../../electron/adb.js')
 
 const serial = 'fb637d72'
@@ -38,38 +37,6 @@ const respond = (stdout, stderr = '') => {
 beforeEach(() => {
   state.calls.length = 0
   state.result = { err: null, stdout: '', stderr: '' }
-})
-
-describe('goHome（关镜像后把手机放回桌面）', () => {
-  it('发的是 `am start` 的 HOME intent，不是 keyevent（不吃 INJECT_EVENTS）', async () => {
-    respond('Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.HOME] }')
-    await expect(goHome(serial)).resolves.toBe(true)
-    expect(lastArgs()).toEqual([
-      '-s',
-      serial,
-      'shell',
-      'am start -a android.intent.action.MAIN -c android.intent.category.HOME',
-    ])
-  })
-
-  /** 已经在桌面时设备回这句 Warning —— 这正是我们要的状态，不能当失败。 */
-  it('「task has been brought to the front」算成功', async () => {
-    respond(
-      'Starting: Intent { act=android.intent.action.MAIN cat=[android.intent.category.HOME] }\n' +
-        'Warning: Activity not started, its current task has been brought to the front',
-    )
-    await expect(goHome(serial)).resolves.toBe(true)
-  })
-
-  it('输出里有 Error 时抛（退出码 0 也不算成功）', async () => {
-    respond('Error: Activity not started, unable to resolve Intent { act=android.intent.action.MAIN cat=[android.intent.category.HOME] }')
-    await expect(goHome(serial)).rejects.toThrow(/unable to resolve Intent/)
-  })
-
-  it('命令非零退出时抛', async () => {
-    state.result = { err: Object.assign(new Error('Command failed'), { code: 1 }), stdout: '', stderr: 'adb exited' }
-    await expect(goHome(serial)).rejects.toThrow(/adb exited/)
-  })
 })
 
 describe('wakeDevice（点「继续使用」点亮屏幕）', () => {
@@ -89,13 +56,6 @@ describe('wakeDevice（点「继续使用」点亮屏幕）', () => {
 })
 
 describe('设备读数解析', () => {
-  it('`settings get global`：没设过（字面量 null）= 默认值 0，命令失败 = 读不到', () => {
-    expect(parseGlobalNumberSetting('null\n', 0)).toBe(0)
-    expect(parseGlobalNumberSetting('7\n', 0)).toBe(7)
-    expect(parseGlobalNumberSetting('', 1)).toBeNull()
-    expect(parseGlobalNumberSetting('SecurityException', 0)).toBeNull()
-  })
-
   it('`dumpsys power`：只取状态名，读不到回 null', () => {
     expect(parseWakefulness('  mWakefulness=Asleep')).toBe('Asleep')
     expect(parseWakefulness('  mWakefulness=Awake')).toBe('Awake')

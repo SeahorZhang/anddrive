@@ -5,26 +5,21 @@ import {
   deviceDisplayName,
   ensureServer,
   getCachedApps,
-  getDeviceSdk,
   getDeviceVideoCodecs,
   getForegroundApp,
-  getGlobalNumberSetting,
   getPhysicalScreenSize,
   getPhysicalScreenDensity,
   getSecureSetting,
-  goHome,
   isMiuiDevice,
   onDeviceTeardown,
   runDeviceShell,
   scrcpyServerPath,
-  setGlobalNumberSetting,
   setSecureSetting,
 } from "../adb.js";
 import { sanitizeIcon } from "../iconImage.js";
 import { isValidPackageName, isValidSerial } from "../validators.js";
 import { findAppSession } from "./appSession.js";
 import { pickAudioHost } from "./audioHost.js";
-import { startKeepAwake } from "./keepAwake.js";
 import { BRIDGE_SOCKET, createMacKeyboard, SETTING_DEFAULT_IME } from "./macKeyboard.js";
 import { startMiProjection } from "./miProjection.js";
 import {
@@ -35,9 +30,7 @@ import {
   mirrorScreenInsets,
   mirrorVirtualWindowSize,
   mirrorWindowBounds,
-  mirrorsMainDisplay,
   resolveRuntimePrefs,
-  supportsDesktopMode,
 } from "./options.js";
 
 // ---------------------------------------------------------------------------
@@ -69,8 +62,6 @@ let sessionSeq = 0;
  * @property {import("electron").BrowserWindow | null} win
  * @property {Record<string, unknown> | null} pendingInit
  * @property {(() => Promise<void>) | null} miProjectionRestore
- * @property {(() => Promise<void>) | null} keepAwakeRestore
- * @property {boolean} returnsHome 关会话时要不要把手机放回桌面（见 `stopMirrorSession`）
  */
 
 function loadMirrorPage(win) {
@@ -332,13 +323,10 @@ function notifyExit(payload) {
  * 启动一个原生镜像窗口；连接/解码由渲染层完成，主进程轻手笔画。
  * 同一台设备上的同一个应用只开一个窗口：已经有了就把它唤到前台（见 `appSession.js`）。
  *
- * **采主屏、不建虚拟显示（`pendingInit.deviceMirror`）有两档**：
- * - **`packageName` 留空 = 整机镜像**（顶栏「镜像手机」）。
- * - **Android 13 及以下点应用**（`mirrorsMainDisplay`）：照样带着包名，但 app 是**在手机屏幕上打开**的
- *   （`startApp` 那条控制消息在没有新建显示时落到 `display_id` 的缺省值 0 = 主屏），窗口看到的是整台手机。
- *
+ * **采主屏、不建虚拟显示（`pendingInit.deviceMirror`）只有一档**：`packageName` 留空 = 整机镜像（顶栏「镜像手机」）。
  * 这一档没有「这块显示上的应用」概念：「接回画面」与「跟随窗口」整块跳过，用的也是**官方那份 server**
- * （补丁产物的效果只作用于新建显示）。
+ * （补丁产物的效果只作用于新建显示）。**带着包名一律建虚拟显示，不分机型、不分 Android 版本**
+ * （2026-10-18 删掉了「API ≤33 点应用也改采主屏」那条分流）。
  * @param {{ serial: string, packageName?: string, label?: string, config?: unknown,
  *           iconUrl?: string }} request
  */
@@ -370,24 +358,21 @@ export async function startMirrorSession(request) {
   // 密度也取自设备（`wm density`）：flex 显示必须同时带密度（上游 `NewDisplayCapture.prepare()`
   // 对 `dpi == 0` 的 flex 直接断言），渲染层按主屏长边等比换算它。
   // 任一处读不到就退回既有的 850x600，且渲染层不给显示尺寸（`new_display` 退空串、不开 flex）。
-  // 版本（API 级别）决定两件事：点应用要不要改走主屏镜像，以及要不要 keepAwake。
-  // 与读分辨率/密度并列，不多等一个来回。
   // 设备展示名也在这里一起拿：标题栏要写「日历 - Mi 10」那种「app - 设备名」（对照竞品，用户 10-12）。
   // 它在 adb.js 里按 serial 缓存，所以开窗之后每次都是零成本。
-  const [screenSize, screenDpi, sdk, deviceName] = await Promise.all([
+  const [screenSize, screenDpi, deviceName] = await Promise.all([
     getPhysicalScreenSize(serial).catch(() => null),
     getPhysicalScreenDensity(serial).catch(() => null),
-    getDeviceSdk(serial).catch(() => null),
     deviceDisplayName(serial).catch(() => null),
   ]);
-  const deviceMirror = wholeDevice || mirrorsMainDisplay(sdk);
+  const deviceMirror = wholeDevice;
   const serverPath = scrcpyServerPath(deviceMirror ? { largeScreenDisplay: false } : undefined);
   const workArea = screen.getPrimaryDisplay().workArea;
   // 窗口开多大 —— **两档两套形状**（默认模式的虚拟显示尺寸取自窗口画面区的物理像素，
   // 窗口形状不对会开出一块错形状的显示，里面的 app 第一帧就按错形状排版）：
-  // - **采主屏那档**（整机镜像 / 13 及以下点应用）：照**设备画面比例** fit 到可用区 ——
+  // - **采主屏那档**（整机镜像）：照**设备画面比例** fit 到可用区 ——
   //   窗口形状与手机那块屏一一对应（还要按它锁拖拽比例，见下面的 `ratio`）。
-  // - **独立虚拟屏那档**（14+ 点应用 / 桌面模式建的 flex 显示）：**920 x 660 两个点名值**
+  // - **独立虚拟屏那档**（点应用 / 桌面模式建的 flex 显示）：**920 x 660 两个点名值**
   //   （用户 2026-10-16：「宽度调成920px。高度按 mac 屏幕比例调整」→「高度调整到660」）。
   //   这一档的窗口形状与手机那块屏没有对应关系 —— 那是我们自己建的显示，窗口什么形状它就什么形状。
   // ⚠️ 2026-10-16 起内缩恒为 0（黑框去掉、长条改成浮在画面上的胶囊、标题栏退场）⇒ **窗口 = 画面**：
@@ -401,7 +386,7 @@ export async function startMirrorSession(request) {
   const railFloating = mirrorRailFloats();
   const insets = mirrorScreenInsets();
   // 拖拽锁比例用的画面比例：与上面的初始尺寸同源（同一个 `screenSize`），两处各读一次会打架。
-  // ⚠️ **只有采主屏那一档锁**（整机镜像、13 及以下点应用）：那块屏的形状归手机，窗口拖成别的比例
+  // ⚠️ **只有采主屏那一档锁**（整机镜像）：那块屏的形状归手机，窗口拖成别的比例
   // 只会露黑边或裁切（用户 10-11：「不可以随意更改，只能按手机比例拖拽宽度和高度」）。
   // **桌面模式那档不锁**（用户 10-11 追一条：「桌面模式宽度高度可以自定义拖拽」）：那是我们自己建的
   // flex 显示，画面区一变就走 `resizeDisplay`（见 `src/mirror/direct-session.js` 的 follower），
@@ -434,11 +419,6 @@ export async function startMirrorSession(request) {
     win: null,
     pendingInit: null,
     miProjectionRestore: null,
-    keepAwakeRestore: null,
-    // 「采主屏 + 带着包名」= 这个 app 是我们 `startApp` 到手机屏幕上去的（Android 13 及以下那档），
-    // 关掉窗口就该把它放回桌面。虚拟显示那档不动手机（app 在我们那块显示上，会话结束显示就没了）；
-    // 整机镜像没有「我们打开的 app」，所以也不动。
-    returnsHome: !wholeDevice && mirrorsMainDisplay(sdk),
   };
   sessions.set(session.id, session);
 
@@ -466,14 +446,12 @@ export async function startMirrorSession(request) {
     deviceName,
     packageName,
     // 采主屏的判据在这里定一次：渲染层拿它跳过「接回画面」与「跟随窗口」
-    // （那些都需要一块我们建的虚拟显示，这一档没有）。`startApp` 不在其列 —— 带着包名时渲染层
-    // 照发，服务端把它开到主屏（= 手机屏幕）上，这一档要的正是「手机上打开这个 app，我们看着」。
+    // （那些都需要一块我们建的虚拟显示，这一档没有）。
     deviceMirror,
-    // 悬浮栏那颗「桌面模式」该不该出（用户 2026-10-11 点单）。两个条件：
-    // - 这是**采主屏**的会话（整机镜像）：虚拟显示那条路本身就是桌面模式，不需要这个入口。
-    // - 设备 Android 14+：13 及以下建出来的显示拿不到焦点（`supportsDesktopMode`）。
-    // 判据在主进程定一次，渲染层不重复判断 —— 同 `deviceMirror` 那条规矩。
-    desktopModeAvailable: deviceMirror && supportsDesktopMode(sdk),
+    // 悬浮栏那颗「桌面模式」该不该出（用户 2026-10-11 点单）：只有**采主屏**的会话需要这个入口，
+    // 虚拟显示那条路本身就是桌面模式。判据在主进程定一次，渲染层不重复判断 —— 同 `deviceMirror` 那条规矩。
+    // 2026-10-18 起不再要求 Android 14+：`supportsDesktopMode` 与 `DESKTOP_MODE_MIN_SDK` 已删。
+    desktopModeAvailable: deviceMirror,
     serverPath,
     config: request?.config ?? null,
     prefs,
@@ -509,22 +487,6 @@ export async function startMirrorSession(request) {
     })
     .catch(() => {});
 
-  // Android 13 及以下那档采的是手机那块屏：**面板灭了就没帧可采**，而那个版本没有 HyperOS
-  // 的 `Hangup` 门（灭屏仍合成），所以开会话时把「插电不休眠」打开、关会话时还原成它原来的值。
-  // 判据与实测见 `keepAwake.js`；同样不等落地，因为置位必须赶在设备睡之前。
-  if (mirrorsMainDisplay(sdk)) {
-    void startKeepAwake({
-      serial,
-      read: (key) => getGlobalNumberSetting(serial, key),
-      write: (key, mask) => setGlobalNumberSetting(serial, key, mask),
-    })
-      .then(async (restore) => {
-        // 窗口已经关了（用户手快 / 建窗口就失败）：这次登记立即撤销，别把保活留在设备上。
-        if (sessions.has(session.id)) session.keepAwakeRestore = restore;
-        else await restore();
-      })
-      .catch(() => {});
-  }
 
   return { id: session.id, serial, packageName, label, startedAt: session.startedAt };
 }
@@ -538,22 +500,16 @@ export async function stopMirrorSession(id) {
   // 放在 `sessions.delete` 之后：选举只看**当前还活着的窗口**。真正发通知要等它关干净
   // （见 `handOffAudioHost`）—— 两条采集并存会让接手那条哑掉。
   if (session.audioHost) handOffAudioHost(session);
-  // 两条设备侧登记都要还原（关窗 / 断开设备 / ⌘Q 都走这里）。
+  // 设备侧登记要还原（关窗 / 断开设备 / ⌘Q 都走这里）。
   const restoreMiProjection = session.miProjectionRestore;
   session.miProjectionRestore = null;
   if (restoreMiProjection) await restoreMiProjection().catch(() => {});
-  const restoreKeepAwake = session.keepAwakeRestore;
-  session.keepAwakeRestore = null;
-  if (restoreKeepAwake) await restoreKeepAwake().catch(() => {});
   // Mac 键盘是设备级的：这台设备最后一个窗口关掉时才还原用户的输入法。
   await releaseMacKeyboard(session.serial);
   if (session.win && !session.win.isDestroyed()) {
     // 渲染层在 beforeunload 里停掉 scrcpy 会话；窗口关闭兜底。
     session.win.close();
   }
-  // 这个 app 是我们 `startApp` 到手机屏幕上去的（13 及以下那档），窗口都关了就把手机放回桌面，
-  // 别让它停在一个没人看的界面上。**尽力而为**：设备已经断开时这条必然失败，不该把关窗流程带崩。
-  if (session.returnsHome) await goHome(session.serial).catch(() => {});
   return true;
 }
 
@@ -797,10 +753,10 @@ ipcMain.on(CHANNELS.mirrorState, (_event, payload) => {
   } else if (payload.kind === "exit") {
     notifyExit({ ...payload, label: session.label, packageName: session.packageName, win: session.win });
     // 会话已经没了（设备断开 / server 挂了），**必须走完整收摊**，不能只删记录。
-    // ⚠️ 这里原来只 `sessions.delete(session.id)`：`miProjectionRestore` / `keepAwakeRestore` 会**跟着记录
-    // 一起被丢掉**，而窗口随后 `closed` 再调 `stopMirrorSession` 时 `sessions.get` 已经拿不到 session
-    // （`if (!session) return false`）⇒ 设备的 `synergy_mode` 与 `stay_on_while_plugged_in` **永远停在我们
-    // 改过的值上**，Mac 键盘的归属也不会放手。真机证据：`stay_on_while_plugged_in` 停在 7（2026-10-11）。
+    // ⚠️ 这里原来只 `sessions.delete(session.id)`：`miProjectionRestore` 会**跟着记录一起被丢掉**，
+    // 而窗口随后 `closed` 再调 `stopMirrorSession` 时 `sessions.get` 已经拿不到 session
+    // （`if (!session) return false`）⇒ 设备的 `synergy_mode` **永远停在我们改过的值上**，
+    // Mac 键盘的归属也不会放手（2026-10-11）。
     // 断开设备那条路上 `onDeviceTeardown` 也会调 `stopMirrorSession`，两边谁先谁后都安全：
     // 后到的那个拿不到记录，自然空转（与「接回 / 关窗 / ⌘Q 走同一个入口」同一条规矩）。
     void stopMirrorSession(session.id);

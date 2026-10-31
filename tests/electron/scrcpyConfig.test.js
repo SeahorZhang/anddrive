@@ -23,6 +23,7 @@ vi.mock('electron', () => ({
 const {
   DEFAULT_SCRCPY_CONFIG,
   normalizeScrcpyConfig,
+  pxToDp,
   scaleDisplayDpi,
   scrcpyServerResource,
   computeDisplayMetrics,
@@ -185,6 +186,32 @@ describe('scaleDisplayDpi', () => {
     expect(scaleDisplayDpi(MI10, 0, { width: 100, height: 100 })).toBeNull()
     expect(scaleDisplayDpi(MI10, 440, { width: 0, height: 100 })).toBeNull()
     expect(scaleDisplayDpi(MI10, 440, undefined)).toBeNull()
+  })
+})
+
+// 版式档位是**按 dp** 定的（不是像素）：2026-10-18 用 `scripts/display-breakpoint-probe.mjs`
+// 在 Mi 10 上量到抖音 ≈510–530dp 那一档 —— 1100px@346dpi 仍单列，1200px 起并排两列。
+// 换算错了就看不懂这种读数，所以这两个函数必须同源。
+describe('pxToDp', () => {
+  it('px × 160 / dpi（四舍五入）', () => {
+    expect(pxToDp({ width: 1200, height: 1600 }, 346)).toEqual({ width: 555, height: 740 })
+    expect(pxToDp({ width: 1100, height: 1600 }, 346)).toEqual({ width: 509, height: 740 })
+  })
+
+  /** 最强的一条：`scaleDisplayDpi` 定密度、`pxToDp` 读回来，长边 dp 必须等于主屏长边 dp。 */
+  it('与 scaleDisplayDpi 互逆：按它定的密度建显示，长边 dp 就等于主屏长边 dp', () => {
+    const MI10 = { width: 1080, height: 2340 }
+    const size = { width: 756, height: 1640 }
+    const dpi = scaleDisplayDpi(MI10, 440, size)
+    // 两边都带取整，所以这条判的是"回到同一条线上"，容差 1dp（不是要求逐位相等）。
+    const mainLongDp = Math.round((2340 * 160) / 440)
+    expect(Math.abs(pxToDp(size, dpi).height - mainLongDp)).toBeLessThanOrEqual(1)
+  })
+
+  it('缺数回 null（不当 0 用，0dp 会被读成"这一档很小"）', () => {
+    expect(pxToDp(null, 346)).toBeNull()
+    expect(pxToDp({ width: 1200, height: 1600 }, 0)).toBeNull()
+    expect(pxToDp({ width: 0, height: 1600 }, 346)).toBeNull()
   })
 })
 

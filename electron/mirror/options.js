@@ -12,38 +12,6 @@ import { normalizeScrcpyConfig, resolveVideoCodec } from "../../shared/scrcpyCon
 const BIT_RATE_UNITS = { K: 1_000, M: 1_000_000, G: 1_000_000_000 };
 const DEFAULT_BIT_RATE = 8_000_000;
 
-/** 「手机屏幕上打开 + 镜像主屏」的版本上限：Android 13 = API 33。 */
-export const MAIN_DISPLAY_MIRROR_MAX_SDK = 33;
-
-/**
- * 这一档设备上点应用不再建虚拟显示，改成「在手机屏幕上打开它 + 镜像主屏」（用户 2026-10-09 定）。
- * 14 起 scrcpy 建虚拟显示才会自动补上 `OWN_FOCUS`（`NewDisplayCapture` 里 `SDK_INT >= API_34`
- * 那一段），13 及以下那块显示拿不到焦点，per-app 镜像的体验不如直接用手机那块屏。
- * **API 级别读不到（null）回 false**：形态不靠猜，读不到就维持原来的虚拟显示那条路。
- * @param {number | null | undefined} sdk
- */
-export function mirrorsMainDisplay(sdk) {
-  return Number.isInteger(sdk) && sdk > 0 && sdk <= MAIN_DISPLAY_MIRROR_MAX_SDK;
-}
-
-/** 「桌面模式」（= 点应用建虚拟屏那套）的最低 API 级别：Android 14 = API 34。 */
-export const DESKTOP_MODE_MIN_SDK = 34;
-
-/**
- * 这台设备能不能进「桌面模式」—— 即从**整机镜像**的悬浮栏里把手机主屏上正在用的应用抽到一块
- * 独立虚拟屏上（与首页点应用同一条路，见 `mirror/session.js` 的 `mirror:desktopMode`）。
- *
- * 门槛与 `mirrorsMainDisplay` 同源同界（34 = Android 14），理由也一样：14 起 scrcpy 建虚拟显示
- * 才会自动补 `OWN_FOCUS`，13 及以下那块显示拿不到焦点。区别只在**读不到版本时这里回 false**
- * —— 那里回 false 的语义是「照旧建虚拟显示」（老行为），这里回 false 的语义是「先不给这个入口」：
- * 版本不明时多给一颗按钮，代价可能是让 13 及以下的用户点开一块操作不了的显示。
- * 用户 2026-10-11 的原话是「安卓 14 往上」，所以宁可少给。
- * @param {number | null | undefined} sdk
- */
-export function supportsDesktopMode(sdk) {
-  return Number.isInteger(sdk) && sdk >= DESKTOP_MODE_MIN_SDK;
-}
-
 /**
  * `24M` / `800K` / `1G` → 比特每秒。非法值回落到官方默认 8Mbps。
  * @param {unknown} value
@@ -126,7 +94,7 @@ export function buildMirrorOptions(input, overrides = {}) {
   // （2026-09-28「不留兜底默认尺寸」那条教训）。
   //
   // **采主屏（`deviceMirror`）走另一条路：连 `new_display` 这个键都不发。**
-  // 两种情形到这里合流：整机镜像（包名为空），以及 Android 13 及以下点应用（`mirrorsMainDisplay`）。
+  // 到这里只有一种情形：整机镜像（包名为空）。
   // 上游的分叉点是**这个键在不在**（`Server.java:144-149`：`options.getNewDisplay() != null`
   // → `NewDisplayCapture`，否则 → `ScreenCapture` 采集主屏）。实测随包 5.0.1 官方产物也一致：
   // 不发键 → server stdout `Display: using SurfaceControl API`、没有 `New display: … (id=N)` 那行；
@@ -134,8 +102,6 @@ export function buildMirrorOptions(input, overrides = {}) {
   // 于是没有可 resize 的显示（`flex_display` 与「跟随窗口」整块不适用，服务端 `requestResize`
   // 对非 flex 显示直接抛错）、没有「这块显示上的应用」概念（调用方据此跳过接回），
   // 窗口改大小只是本地缩放主屏画面。`vd_system_decorations` 只作用于新建显示，同样不发。
-  // 带着包名时 `startApp` 照发：服务端 `getStartAppDisplayId()` 在没有新建显示时用 `display_id`
-  // 的缺省值 0，也就是**在手机屏幕上打开这个应用**。
   if (overrides.deviceMirror) {
     if (overrides.display) throw new Error("主屏镜像不建虚拟显示，display 必须为空");
     return options;
@@ -232,7 +198,7 @@ const MIRROR_WINDOW_MARGIN = 80;
  *
  * 为什么这一档的窗口形状不跟设备屏走：它建的是一块**我们自己的** flex 显示（`new_display` + `flexDisplay`），
  * 窗口形状就是那块显示的形状 —— 跟手机那块屏没有对应关系。「窗口必须与手机那块屏一一对应」是**采主屏**
- * 那档的事（整机镜像 / 13 及以下点应用，见 `mirrorAspectRatio` 那条锁）。
+ * 那档的事（整机镜像，见 `mirrorAspectRatio` 那条锁）。
  *
  * 历史（别照着旧记录找）：这一档先后试过「照设备屏比例缩到 0.75」（`MIRROR_VIRTUAL_WINDOW_SCALE`）、
  * 「设备屏比例转置」（`mirrorLandscapeSize`）、「宽 920 + 高按 Mac 屏比例」（`getPrimaryDisplay().size`），

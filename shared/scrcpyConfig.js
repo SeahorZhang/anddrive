@@ -110,6 +110,29 @@ export function scaleDisplayDpi(mainSize, mainDpi, size) {
 }
 
 /**
+ * 显示像素尺寸 → 应用实际看到的 **dp**（`px × 160 / dpi`）。
+ *
+ * 为什么单独一个出处：Android 上的"大屏版式"全都由 dp 决定，不是像素 —— 抖音那类按
+ * 「可用宽度 dp」分档的框架（2026-10-18 实测：Mi 10 上虚拟显示 1100px@346dpi 仍单列、
+ * 1150px 起出侧栏、1200px 并排两列，即 ≈510–530dp 那一档）只有换算成 dp 才看得懂、才可比。
+ * 我们这边 `resizeDisplay` 不带 dpi ⇒ 拖窗口时 **dpi 固定、px 变 ⇒ dp 跟着变**，
+ * 所以"版式跟着窗口换"与"清晰度跟着窗口涨"是同一个机制的两面；要判断当下处在哪个档就读这里。
+ * @param {{ width?: number, height?: number } | null | undefined} size 显示像素尺寸
+ * @param {number | null | undefined} dpi 建显示那一刻定死的密度
+ * @returns {{ width: number, height: number } | null} 缺数回 null（不编一个 0 出来当读数）
+ */
+export function pxToDp(size, dpi) {
+  const width = Number(size?.width);
+  const height = Number(size?.height);
+  const density = Number(dpi);
+  if (!(width > 0) || !(height > 0) || !(density > 0)) return null;
+  return {
+    width: Math.round((width * DISPLAY_BASE_DPI) / density),
+    height: Math.round((height * DISPLAY_BASE_DPI) / density),
+  };
+}
+
+/**
  * 窗口尺寸 → 虚拟显示的像素尺寸与密度：`窗口 CSS × 档位倍率`，dpi = `160 × 档位倍率`，
  * 于是 1dp = 1 CSS px，画面比例恒等于窗口比例（contain 下不会出现黑边）。
  *
