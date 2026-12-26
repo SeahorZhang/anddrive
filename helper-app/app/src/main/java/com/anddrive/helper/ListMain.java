@@ -37,6 +37,7 @@ public final class ListMain {
 
     public static void main(String[] args) {
         try {
+            ensureDefaultTypeface();
             Context context = systemContext();
             PackageManager pm = context.getPackageManager();
 
@@ -82,6 +83,22 @@ public final class ListMain {
             t.printStackTrace();
             System.err.flush();
             System.exit(1);
+        }
+    }
+
+    /**
+     * app_process 里没有 Zygote 预加载的字体映射：Android 17 / HyperOS 上 MIUI 的
+     * SymbolDrawable（主题图标）画字时会走 Paint.getTextBounds → MinikinUtils::getBounds，
+     * 此时 native `gDefaultTypeface == nullptr` 直接 assert abort（整批图标全挂）。
+     * 在加载任何图标前用反射调一次隐藏的 `Typeface.loadPreinstalledSystemFontMap()`
+     * 把系统字体映射建起来；旧系统没有这个方法 / 调用失败就跳过（它们本来能画）。
+     */
+    private static void ensureDefaultTypeface() {
+        try {
+            Class<?> typeface = Class.forName("android.graphics.Typeface");
+            typeface.getMethod("loadPreinstalledSystemFontMap").invoke(null);
+        } catch (Throwable ignored) {
+            // 旧系统静态初始化已带字体映射，或缺这个隐藏 API：不影响图标加载。
         }
     }
 
