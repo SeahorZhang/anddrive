@@ -3,7 +3,7 @@ import { normalizeScrcpyConfig, resolveVideoCodec } from "../../shared/scrcpyCon
 // ---------------------------------------------------------------------------
 // ScrcpyConfig → scrcpy-server 参数（自研客户端）
 //
-// 纯映射，不依赖 Electron / Tango：这里只产出 scrcpy 的选项对象（形状是 4.1 那份，随包 5.0.1 server 认同一套），
+// 纯映射，不依赖 Electron / Tango：这里只产出 scrcpy 的选项对象（形状是 4.1 那份，随包 5.2 server 认同一套（5.2 的 `Options.java` 只新增了 `vd_desktop_mode` / `vd_name` 两个可选键，本客户端下发的键名与语义未变）），
 // 直连形态下由 src/mirror/connect.js 包成 `AdbScrcpyOptions4_1` 交给 Tango。
 // 字段名对应 @yume-chan/scrcpy 的 ScrcpyOptions4_1.Init。
 // ---------------------------------------------------------------------------
@@ -66,7 +66,7 @@ export function buildMirrorOptions(input, overrides = {}) {
     video: true,
     // ⚠️ **镜像会话永远不带音频**（2026-10-14 第三条）。音频在 Android 上是**设备级**的：
     // 只有一条 `AUDIO_DEVICE_OUT_REMOTE_SUBMIX`，同一台设备上两条会话各自采集会互相破坏 ——
-    // 真机受控实验（Mi 10 / 随包 5.0.1，`dumpsys media.audio_policy`）：
+    // 真机受控实验（Mi 10 / 随包 5.0.1 时代，`dumpsys media.audio_policy`）：
     // - 两条采集同时 `Active` 时**拿到的是同一份混音** ⇒ 两个窗口各播一遍 = 用户报的「声音重叠了」；
     // - **释放任意一条**后 AudioPolicy 把 `AUDIO_DEVICE_OUT_REMOTE_SUBMIX` 整条输出拆掉、
     //   应用输出回到 `SPEAKER`，剩下那条采集从此静音 ⇒ 用户报的「关掉一个镜像，声音又从电脑回到了手机」。
@@ -96,7 +96,7 @@ export function buildMirrorOptions(input, overrides = {}) {
   // **采主屏（`deviceMirror`）走另一条路：连 `new_display` 这个键都不发。**
   // 到这里只有一种情形：整机镜像（包名为空）。
   // 上游的分叉点是**这个键在不在**（`Server.java:144-149`：`options.getNewDisplay() != null`
-  // → `NewDisplayCapture`，否则 → `ScreenCapture` 采集主屏）。实测随包 5.0.1 官方产物也一致：
+  // → `NewDisplayCapture`，否则 → `ScreenCapture` 采集主屏）。实测随包官方产物（5.0.1 时代，5.2 分叉逻辑未变）也一致：
   // 不发键 → server stdout `Display: using SurfaceControl API`、没有 `New display: … (id=N)` 那行；
   // 发空串 → 仍新建一块主屏尺寸的虚拟显示（那是「空字符串」这个**值**的语义，不是「没有虚拟显示」）。
   // 于是没有可 resize 的显示（`flex_display` 与「跟随窗口」整块不适用，服务端 `requestResize`
@@ -133,7 +133,7 @@ export const AUDIO_SERVER_PATH = "/data/local/tmp/scrcpy-server-audio.jar";
  * **设备级音频会话**的 server 选项（用户 2026-10-14 第三条报障的修法）。
  *
  * 为什么不是把音频留在镜像会话里、只是「谁带音频」换个人：`audio_source` 与 `audio` 都是
- * **建会话时定死**的，控制协议里没有任何音频路由消息（随包 5.0.1 `Controller.java` 那串
+ * **建会话时定死**的，控制协议里没有任何音频路由消息（随包 `Controller.java` 那串
  * `TYPE_*` 里没有）⇒ 想让某条已经在跑的会话「开始/停止出声」只能整条重来（视频会断、
  * 桌面模式那块虚拟显示与上面的应用还得重建）。所以音频单独一条会话，接管时只动音频。
  *

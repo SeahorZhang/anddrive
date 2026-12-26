@@ -31,7 +31,7 @@ function resourcesBase() {
 export const adbPath = () => path.join(resourcesBase(), "adb", "mac", "adb");
 const helperApkPath = () => path.join(resourcesBase(), "helper-app.apk");
 /**
- * 随包 scrcpy server 的产物路径，跟着「大屏模式」开关走：默认是上游 5.0.1 原生那份，
+ * 随包 scrcpy server 的产物路径，跟着「大屏模式」开关走：默认是上游 5.2 原生那份，
  * 开关打开才用 `scrcpy/patched/` 里那份带 `debug.anddrive.vd.*` 的自编产物。
  * 两份烤的协议版本号必须都等于 `SCRCPY_SERVER_VERSION`（`scripts/verify-resources.mjs` 逐个查）。
  * 选哪一份的判据在 `scrcpyServerResource`（shared），这里只负责拼到 resources 根目录下。
@@ -1707,7 +1707,7 @@ export function parsePanelPower(stdout) {
  * （用户 10-10：「关掉屏幕按钮再点一次要可以点亮」）。
  *
  * ⚠️ 面板状态取的是 **SurfaceFlinger 的 `powerMode`，不是 `dumpsys display` 的 `mScreenState`**：
- * 上游 scrcpy 5.0.1 的 `Device.setDisplayPower()` 走的是 `SurfaceControl.setDisplayPowerMode()`，
+ * 上游 scrcpy 5.2 的 `Device.setDisplayPower()` 走的是 `SurfaceControl.setDisplayPowerMode()`，
  * **绕过 DisplayManagerService 直接改 SF**，所以 `mScreenState` 有可能一直停在 `ON`（DMS 不知情），
  * 而 `powerMode` 就是被改的那一个字段。Mi 10 / Android 13 实测：灭屏 → `powerMode=Off`、亮屏 → `On`。
  * @param {string} serial
